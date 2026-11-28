@@ -30,7 +30,7 @@
                 <input type="text" id="cliente" placeholder="Nome do Cliente / Empresa">
                 <input type="text" id="produto" placeholder="Material / Produto AÇOTEL">
                 <input type="number" id="quantidade" placeholder="Quantidade (un)">
-                <input type="text" id="endereco" placeholder="Endereço Completo (Ex: Av. Paulista, 1000, SP)">
+                <input type="text" id="endereco" placeholder="Endereço Completo (Ex: Av. Paulista, 1000, São Paulo, SP)">
                 <input type="date" id="dataPrevista">
                 <button onclick="cadastrarPedido()">Registrar Pedido</button>
             </div>
@@ -52,6 +52,37 @@
                 </thead>
                 <tbody id="tabelaPedidos"></tbody>
             </table>
+        </div>
+
+        <div id="areaFrota" class="card oculto" style="margin-top: 25px;">
+            <h2>Frota Cadastrada</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Placa</th>
+                        <th>Tipo</th>
+                        <th>Motorista</th>
+                        <th>Situação</th>
+                        <th>Ações</th>
+                    </tr>
+                </thead>
+                <tbody id="tabelaFrota"></tbody>
+            </table>
+
+            <div id="formFrota" class="oculto" style="margin-top: 20px;">
+                <h3 style="margin-bottom: 10px;">Cadastrar veículo (Admin)</h3>
+                <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 15px;">
+                    <input type="text" id="fvPlaca" placeholder="Placa (ex: ABC-1D23)">
+                    <select id="fvTipo">
+                        <option>Caminhão Médio</option>
+                        <option>Caminhão Pesado</option>
+                        <option>Van</option>
+                        <option>Moto</option>
+                    </select>
+                    <input type="text" id="fvMotorista" placeholder="Nome do motorista">
+                </div>
+                <button onclick="cadastrarVeiculo()" style="width: auto;">Adicionar à frota</button>
+            </div>
         </div>
     </div>
 

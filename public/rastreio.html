@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rastreamento do Pedido - AÇOTEL</title>
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        .layout-rastreio { display: grid; grid-template-columns: 370px 1fr; gap: 20px; max-width: 1200px; margin: 25px auto; padding: 0 20px; align-items: start; }
+        #map { width: 100%; height: 540px; border-radius: 8px; border-top: 4px solid var(--laranja); background: #aad3df; z-index: 1; }
+        .aviso-mapa { background: #FFF3E8; border: 1px solid var(--laranja); border-radius: 6px; padding: 10px 14px; margin-bottom: 12px; font-size: 14px; }
+        .passos { list-style: none; margin: 15px 0; }
+        .passos li { padding: 6px 0 6px 28px; position: relative; color: #888; font-size: 14px; }
+        .passos li::before { content: '○'; position: absolute; left: 4px; }
+        .passos li.feito { color: #15803d; }
+        .passos li.feito::before { content: '✔'; }
+        .passos li.atual { color: var(--laranja); font-weight: bold; }
+        .passos li.atual::before { content: '●'; }
+        .info-linha { margin-bottom: 10px; font-size: 14px; }
+        .info-linha small { display: block; color: #666; font-size: 12px; }
+        .barra { width: 100%; height: 10px; background: #eee; border-radius: 5px; overflow: hidden; margin: 6px 0; }
+        .barra div { height: 100%; background: var(--laranja); transition: width 0.5s; }
+        .alerta-vermelho { background: #fee2e2; color: #b91c1c; padding: 8px 10px; border-radius: 6px; font-size: 13px; font-weight: bold; margin-top: 10px; }
+        @media (max-width: 850px) {
+            .layout-rastreio { grid-template-columns: 1fr; }
+            #map { height: 380px; }
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="logo">AÇO<span>TEL</span> | Rastreamento</div>
+        <a href="index.html" style="background: #333; color: white; padding: 8px 15px; border-radius: 5px; text-decoration: none; font-size: 14px;">← Voltar ao início</a>
+    </header>
+
+    <div class="layout-rastreio">
+        <div class="card">
+            <h2>Acompanhar entrega</h2>
+            <input type="text" id="novoCodigo" placeholder="Código do pedido (ex: ACO-1234)">
+            <button onclick="trocarCodigo()">Consultar</button>
+            <div id="infoPedido" style="margin-top: 20px;"></div>
+        </div>
+
+        <div>
+            <div id="avisoMapa" class="aviso-mapa" style="display: none;"></div>
+            <div id="map"></div>
+        </div>
+    </div>
+
+    <script>
+        const BASE_ACOTEL = [-20.3385, -40.2925];
+        const codigo = (new URLSearchParams(location.search).get('codigo') || '').trim().toUpperCase();
+
+        function esc(valor) {
+            return String(valor ?? '').replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[c]));
+        }
+
+        const map = L.map('map').setView(BASE_ACOTEL, 12);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© OpenStreetMap contributors | AÇOTEL Logística'
+        }).addTo(map);
+        L.marker(BASE_ACOTEL).addTo(map).bindPopup('<b>Centro de Distribuição AÇOTEL</b>');
+
+        let marcadorDestino = null;
+        let marcadorVeiculo = null;
+        let linhaRota = null;
+        let rotaCarregada = false;
+        let precisaAjustar = true;
+        let timer = null;
+
+        function iconeVeiculo(tipo) {
+            const t = String(tipo || '');
+            const emoji = t.includes('Moto') ? '🏍️' : (t.includes('Van') ? '🚐' : '🚛');
+            return L.divIcon({
+                html: `<div style="font-size:30px; filter:drop-shadow(0 2px 4px rgba(0,0,0,0.5));">${emoji}</div>`,
+                className: '', iconSize: [34, 34], iconAnchor: [17, 17]
+            });
+        }
+
+        function trocarCodigo() {
+            const novo = document.getElementById('novoCodigo').value.trim().toUpperCase();
+            if (novo) location.href = 'rastreio.html?codigo=' + encodeURIComponent(novo);
+        }
+        document.getElementById('novoCodigo').addEventListener('keydown', e => {
+            if (e.key === 'Enter') trocarCodigo();
+        });
+
+        function mostrarAviso(texto) {
+            const el = document.getElementById('avisoMapa');
+            if (!texto) { el.style.display = 'none'; return; }
+            el.style.display = 'block';
+            el.innerHTML = texto;
+        }
+
+        function ajustarZoom() {
+            const pontos = [BASE_ACOTEL];
+            if (marcadorDestino) pontos.push(marcadorDestino.getLatLng());
+            let limites = L.latLngBounds(pontos);
+            if (linhaRota) limites = limites.extend(linhaRota.getBounds());
+            map.fitBounds(limites, { padding: [50, 50] });
+            precisaAjustar = false;
+        }
+
+        function textoAmbiente(d) {
+            const v = d.viagem;
+            if (d.status === 'Cadastrado') return 'Pedido recebido! Em breve o material será separado no estoque.';
+            if (d.status === 'Separado') return 'Material separado. Aguardando o veículo sair para a entrega.';
+            if (d.status === 'Entregue') return '✅ Pedido entregue com sucesso!';
+            if (v && v.paradasAntes > 0) {
+                return `O veículo ainda faz ${v.paradasAntes} entrega(s) antes da sua.`;
+            }
+            return '🚚 Seu pedido é a próxima entrega!';
+        }
+
+        function renderizar(d) {
+            const passos = ['Cadastrado', 'Separado', 'Em Rota', 'Entregue'];
+            const atual = passos.indexOf(d.status);
+            const v = d.viagem;
+
+            const lista = passos.map((nome, i) => {
+                const classe = d.status === 'Entregue' || i < atual ? 'feito' : (i === atual ? 'atual' : '');
+                return `<li class="${classe}">${nome === 'Em Rota' ? 'Em rota de entrega' : nome}</li>`;
+            }).join('');
+
+            let alerta = '';
+            if (v && !v.encerrada && d.status === 'Em Rota') {
+                if (String(v.ocorrencia).includes('Pane')) {
+                    alerta = '<div class="alerta-vermelho">🛑 O veículo está parado por pane mecânica. Estamos resolvendo.</div>';
+                } else if (String(v.ocorrencia).includes('Trânsito')) {
+                    alerta = '<div class="alerta-vermelho">🚦 Trânsito intenso no trajeto. A entrega pode atrasar.</div>';
+                }
+            }
+
+            const veiculoHtml = v ? `
+                <div class="info-linha"><small>VEÍCULO</small><strong>${esc(v.tipoVeiculo)} · ${esc(v.placa)}</strong></div>
+                <div class="info-linha"><small>MOTORISTA</small><strong>${esc(v.motorista)}</strong></div>
+            ` : '';
+
+            document.getElementById('infoPedido').innerHTML = `
+                <div class="info-linha"><small>PEDIDO</small><strong style="font-size:18px;">${esc(d.codigo)}</strong></div>
+                <ul class="passos">${lista}</ul>
+                <p style="font-size:14px; margin-bottom:10px;">${textoAmbiente(d)}</p>
+                ${d.status === 'Em Rota' ? `
+                    <div class="barra"><div style="width:${d.progresso}%"></div></div>
+                    <small>${d.progresso}% do caminho até você</small>` : ''}
+                ${alerta}
+                <hr style="margin: 15px 0; border: none; border-top: 1px solid #eee;">
+                <div class="info-linha"><small>MATERIAL</small><strong>${esc(d.produto)} (${esc(d.quantidade)} un.)</strong></div>
+                <div class="info-linha"><small>ENTREGA EM</small><strong>${esc(d.endereco)}</strong></div>
+                <div class="info-linha"><small>PREVISÃO</small><strong>${esc(d.dataPrevista || 'A definir')}</strong></div>
+                ${veiculoHtml}
+            `;
+
+            // ----- Mapa -----
+            if (d.destino && !marcadorDestino) {
+                marcadorDestino = L.marker(d.destino).addTo(map).bindPopup('<b>Seu endereço de entrega</b>');
+                precisaAjustar = true;
+            }
+
+            if (v && v.rota && !rotaCarregada) {
+                linhaRota = L.polyline(v.rota, { color: '#FF6B00', weight: 5, opacity: 0.85 }).addTo(map);
+                rotaCarregada = true;
+                precisaAjustar = true;
+            }
+
+            if (v && v.posicao) {
+                if (!marcadorVeiculo) {
+                    marcadorVeiculo = L.marker(v.posicao, { icon: iconeVeiculo(v.tipoVeiculo) }).addTo(map)
+                        .bindPopup(`${esc(v.tipoVeiculo)} · ${esc(v.placa)}`);
+                } else {
+                    marcadorVeiculo.setLatLng(v.posicao);
+                }
+            }
+
+            if (precisaAjustar) ajustarZoom();
+
+            if (d.status === 'Em Rota') {
+                mostrarAviso(null);
+            } else if (d.status === 'Entregue') {
+                mostrarAviso('✅ Entrega concluída. O trajeto percorrido está no mapa.');
+            } else {
+                mostrarAviso('📍 O veículo ainda não saiu. Assim que o pedido sair para entrega, a posição aparece aqui em tempo real.');
+            }
+
+            if (d.status === 'Entregue') pararAtualizacao();
+        }
+
+        function pararAtualizacao() {
+            if (timer) { clearInterval(timer); timer = null; }
+        }
+
+        async function buscar() {
+            if (!codigo) return;
+            try {
+                const res = await fetch('/api/rastreio/' + encodeURIComponent(codigo) + (rotaCarregada ? '' : '?rota=1'));
+                if (res.status === 404) {
+                    document.getElementById('infoPedido').innerHTML = '<div class="resultado-rastreio">Pedido não encontrado. Confira o código e tente de novo.</div>';
+                    pararAtualizacao();
+                    return;
+                }
+                if (!res.ok) throw new Error('Status ' + res.status);
+                renderizar(await res.json());
+            } catch (err) {
+                console.error('Erro ao consultar:', err);
+            }
+        }
+
+        if (!codigo) {
+            document.getElementById('infoPedido').innerHTML = '<div class="resultado-rastreio">Digite o código do seu pedido acima para acompanhar a entrega.</div>';
+        } else {
+            document.getElementById('novoCodigo').value = codigo;
+            buscar();
+            timer = setInterval(buscar, 3000);
+        }
+    </script>
+</body>
+</html>

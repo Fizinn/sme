@@ -27,7 +27,7 @@
     <header>
         <div class="logo">AÇO<span>TEL</span> | Torre de Controle Logístico</div>
         <div style="display: flex; gap: 15px; align-items: center;">
-            <span style="color: #4ade80; font-size: 13px; font-weight: bold;">● GPS PERSISTENTE ATIVO</span>
+            <span style="color: #4ade80; font-size: 13px; font-weight: bold;">● GPS AO VIVO</span>
             <a href="painel.html" style="background: #333; color: white; padding: 8px 15px; border-radius: 5px; text-decoration: none; font-size: 14px;">← Voltar ao Painel</a>
         </div>
     </header>
@@ -51,6 +51,12 @@
     <script>
         const BASE_ACOTEL = [-20.3385, -40.2925]; // CD AÇOTEL
 
+        function esc(valor) {
+            return String(valor ?? '').replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[c]));
+        }
+
         const map = L.map('map').setView(BASE_ACOTEL, 13);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
             attribution: '© OpenStreetMap contributors | AÇOTEL Logística'
@@ -58,191 +64,160 @@
 
         L.marker(BASE_ACOTEL).addTo(map).bindPopup('<b>Centro de Distribuição AÇOTEL</b><br>Pátio de Expedição');
 
-        let simulacoes = {};
-        let pedidoSelecionadoId = null;
-        let camadaRotaAtual = null;
-        let marcadorDestinoAtual = null;
-        let marcadorVeiculoAtual = null;
-        let camadaAlertaTransito = null;
+        let viagens = [];
+        let selecionadaId = null;
+        let carregando = false;
+        let ocorrenciaDesenhada = null;
+        const rotasCache = {};      // id da viagem -> linha da rota
+
+        let camadaRota = null;
+        let camadaAlerta = null;
         let marcadorOcorrencia = null;
+        let marcadorVeiculo = null;
+        let marcadoresParadas = {}; // id do pedido -> marcador
 
-        async function iniciarCentral() {
-            const res = await fetch('/api/pedidos');
-            const pedidos = await res.json();
+        function iconeTipo(tipo) {
+            const t = String(tipo || '');
+            return t.includes('Moto') ? '🏍️' : (t.includes('Van') ? '🚐' : '🚛');
+        }
 
-            const emRota = pedidos.filter(p => p.status === 'Em Rota' && p.motorista && p.motorista !== '-' && p.placa && p.placa !== '-');
+        function iconeParada(numero, status) {
+            const cor = status === 'Entregue' ? '#15803d' : '#1A1A1A';
+            return L.divIcon({
+                html: `<div style="background:${cor}; color:white; width:24px; height:24px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:bold; border:2px solid white; box-shadow:0 1px 4px rgba(0,0,0,0.5);">${numero}</div>`,
+                className: '', iconSize: [24, 24], iconAnchor: [12, 12]
+            });
+        }
+
+        function limparMapa() {
+            [camadaRota, camadaAlerta, marcadorOcorrencia, marcadorVeiculo].forEach(c => { if (c) map.removeLayer(c); });
+            Object.values(marcadoresParadas).forEach(m => map.removeLayer(m));
+            camadaRota = camadaAlerta = marcadorOcorrencia = marcadorVeiculo = null;
+            marcadoresParadas = {};
+            ocorrenciaDesenhada = null;
+        }
+
+        function posicaoAtual(v) {
+            const rota = rotasCache[v.id] || [];
+            if (rota.length === 0) return null;
+            const indice = Math.round((v.progresso / 100) * (rota.length - 1));
+            return rota[indice];
+        }
+
+        function statusMini(v) {
+            if (String(v.ocorrencia).includes('Pane')) return '🛑 Parado (Pane)';
+            const entregues = v.paradas.filter(p => p.status === 'Entregue').length;
+            return `Em trânsito (${Math.round(v.progresso)}%) · ${entregues}/${v.paradas.length} entregues`;
+        }
+
+        function renderLista() {
             const listaDiv = document.getElementById('listaVeiculos');
 
-            if (emRota.length === 0) {
+            if (viagens.length === 0) {
                 listaDiv.innerHTML = `
                     <div style="background: #f8fafc; border: 1px dashed #cbd5e1; padding: 15px; border-radius: 6px; text-align: center; color: #475569;">
                         <p style="font-weight: bold; margin-bottom: 8px;">⏸️ Pátio em Espera</p>
                         <p style="font-size: 13px;">Nenhum veículo em trânsito no momento.</p>
                     </div>
                 `;
-                document.getElementById('detalhesVeiculo').innerHTML = `<p style="color: #666; font-size: 14px;">Aguardando liberação de saída pelo setor de Transporte.</p>`;
                 return;
             }
 
-            listaDiv.innerHTML = '';
+            listaDiv.innerHTML = viagens.map(v => {
+                const badge = v.ocorrencia === 'Normal'
+                    ? '<span class="badge-normal">🟢 Operação Normal</span>'
+                    : `<span class="badge-ocorrencia">⚠️ ${esc(v.ocorrencia)}</span>`;
 
-            for (const p of emRota) {
-                const iconeTipo = (p.tipoVeiculo || '').includes('Moto') ? '🏍️' : '🚛';
-                const ocorrencia = p.ocorrencia || 'Normal';
-
-                await prepararRotaSimulada(p, p.progresso || 0);
-
-                let badgeHtml = ocorrencia === 'Normal' 
-                    ? `<span class="badge-normal">🟢 Operação Normal</span>` 
-                    : `<span class="badge-ocorrencia">⚠️ ${ocorrencia}</span>`;
-
-                listaDiv.innerHTML += `
-                    <div class="card-veiculo" id="card-${p.id}" onclick="selecionarVeiculo(${p.id})">
+                return `
+                    <div class="card-veiculo ${v.id === selecionadaId ? 'ativo' : ''}" onclick="selecionarViagem(${v.id})">
                         <div style="display:flex; justify-content:space-between;">
-                            <strong>${iconeTipo} ${p.placa}</strong>
-                            <span style="font-size:11px; background:#FF6B00; color:white; padding:2px 6px; border-radius:4px;">${p.codigo}</span>
+                            <strong>${iconeTipo(v.tipoVeiculo)} ${esc(v.placa)}</strong>
+                            <span style="font-size:11px; background:#FF6B00; color:white; padding:2px 6px; border-radius:4px;">${v.paradas.length} entrega(s)</span>
                         </div>
-                        <div style="font-size:13px; margin-top:5px;">Mot: ${p.motorista}</div>
-                        <div style="font-size:12px; color:#555; margin-top:2px;">Cliente: ${p.cliente}</div>
-                        <div style="margin-top:6px;">${badgeHtml}</div>
-                        <div style="font-size:11px; color:#FF6B00; font-weight:bold; margin-top:5px;" id="mini-status-${p.id}">Em trânsito (${p.progresso || 0}%)</div>
+                        <div style="font-size:13px; margin-top:5px;">Mot: ${esc(v.motorista)}</div>
+                        <div style="font-size:12px; color:#555; margin-top:2px;">${v.paradas.map(p => esc(p.cliente)).join(' → ')}</div>
+                        <div style="margin-top:6px;">${badge}</div>
+                        <div style="font-size:11px; color:#FF6B00; font-weight:bold; margin-top:5px;">${statusMini(v)}</div>
                     </div>
                 `;
-            }
-
-            if (emRota.length > 0) {
-                selecionarVeiculo(emRota[0].id);
-            }
-
-            setInterval(atualizarMovimentoFrota, 1000);
+            }).join('');
         }
 
-        async function prepararRotaSimulada(pedido, progressoSalvo) {
-            let destinoCoords = [-20.3155, -40.3128];
-            try {
-                const geoRes = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(pedido.endereco)}`);
-                const geoData = await geoRes.json();
-                if (geoData && geoData.length > 0) {
-                    destinoCoords = [parseFloat(geoData[0].lat), parseFloat(geoData[0].lon)];
-                }
-            } catch (e) {}
+        function desenharEstatico(v, ajustarZoom) {
+            const rota = rotasCache[v.id] || [];
 
-            let pontosRota = [BASE_ACOTEL, destinoCoords];
-            try {
-                const rotaRes = await fetch(`https://router.project-osrm.org/route/v1/driving/${BASE_ACOTEL[1]},${BASE_ACOTEL[0]};${destinoCoords[1]},${destinoCoords[0]}?overview=full&geometries=geojson`);
-                const rotaData = await rotaRes.json();
-                if (rotaData.routes && rotaData.routes.length > 0) {
-                    pontosRota = rotaData.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
-                }
-            } catch (e) {}
+            limparMapa();
+            if (rota.length === 0) return;
 
-            // Posiciona o veículo exatamente no ponto salvo no banco de dados SQLite
-            const indiceInicial = Math.floor((progressoSalvo / 100) * (pontosRota.length - 1));
+            camadaRota = L.polyline(rota, { color: '#FF6B00', weight: 5, opacity: 0.85 }).addTo(map);
 
-            simulacoes[pedido.id] = {
-                pedido,
-                motorista: pedido.motorista,
-                placa: pedido.placa,
-                tipo: pedido.tipoVeiculo || '',
-                ocorrencia: pedido.ocorrencia || 'Normal',
-                pontos: pontosRota,
-                indiceAtual: indiceInicial,
-                concluido: progressoSalvo >= 100
-            };
-        }
-
-        function selecionarVeiculo(id) {
-            pedidoSelecionadoId = id;
-            const sim = simulacoes[id];
-            if (!sim) return;
-
-            document.querySelectorAll('.card-veiculo').forEach(el => el.classList.remove('ativo'));
-            const card = document.getElementById(`card-${id}`);
-            if (card) card.classList.add('ativo');
-
-            if (camadaRotaAtual) map.removeLayer(camadaRotaAtual);
-            if (marcadorDestinoAtual) map.removeLayer(marcadorDestinoAtual);
-            if (marcadorVeiculoAtual) map.removeLayer(marcadorVeiculoAtual);
-            if (camadaAlertaTransito) map.removeLayer(camadaAlertaTransito);
-            if (marcadorOcorrencia) map.removeLayer(marcadorOcorrencia);
-
-            camadaRotaAtual = L.polyline(sim.pontos, { color: '#FF6B00', weight: 5, opacity: 0.85 }).addTo(map);
-
-            if (sim.ocorrencia !== 'Normal' && sim.pontos.length > 5) {
-                const meio = Math.floor(sim.pontos.length / 2);
-                const trechoAlerta = sim.pontos.slice(meio - 3, meio + 4);
-                
-                camadaAlertaTransito = L.polyline(trechoAlerta, { color: '#dc2626', weight: 8, dashArray: '5, 10', opacity: 0.9 }).addTo(map);
+            if (v.ocorrencia !== 'Normal' && rota.length > 5) {
+                const meio = Math.floor(rota.length / 2);
+                camadaAlerta = L.polyline(rota.slice(meio - 3, meio + 4), { color: '#dc2626', weight: 8, dashArray: '5, 10', opacity: 0.9 }).addTo(map);
 
                 const iconeAlerta = L.divIcon({
-                    html: `<div style="background:#dc2626; color:white; padding:4px 8px; border-radius:4px; font-weight:bold; font-size:11px;">⚠️ ${sim.ocorrencia}</div>`,
+                    html: `<div style="background:#dc2626; color:white; padding:4px 8px; border-radius:4px; font-weight:bold; font-size:11px;">⚠️ ${esc(v.ocorrencia)}</div>`,
                     className: '', iconAnchor: [40, 15]
                 });
-                marcadorOcorrencia = L.marker(sim.pontos[meio], { icon: iconeAlerta }).addTo(map);
+                marcadorOcorrencia = L.marker(rota[meio], { icon: iconeAlerta }).addTo(map);
             }
 
-            const fim = sim.pontos[sim.pontos.length - 1];
-            marcadorDestinoAtual = L.marker(fim).addTo(map).bindPopup(`<b>Destino: ${sim.pedido.cliente}</b><br>${sim.pedido.endereco}`);
-
-            const emojiIcon = sim.tipo.includes('Moto') ? '🏍️' : '🚛';
-            const iconeCustom = L.divIcon({
-                html: `<div style="font-size:28px; filter:drop-shadow(0 2px 4px rgba(0,0,0,0.5));">${emojiIcon}</div>`,
-                className: '', iconSize: [32, 32], iconAnchor: [16, 16]
+            v.paradas.forEach((p, i) => {
+                if (p.lat == null || p.lng == null) return;
+                marcadoresParadas[p.id] = L.marker([p.lat, p.lng], { icon: iconeParada(i + 1, p.status) }).addTo(map)
+                    .bindPopup(`<b>Entrega ${i + 1}: ${esc(p.cliente)}</b><br>${esc(p.endereco)}`);
             });
 
-            const posAtual = sim.pontos[sim.indiceAtual];
-            marcadorVeiculoAtual = L.marker(posAtual, { icon: iconeCustom }).addTo(map);
-
-            map.fitBounds(camadaRotaAtual.getBounds(), { padding: [50, 50] });
-            renderizarEspecificacoes(sim);
+            ocorrenciaDesenhada = v.ocorrencia;
+            if (ajustarZoom) map.fitBounds(camadaRota.getBounds(), { padding: [50, 50] });
         }
 
-        function atualizarMovimentoFrota() {
-            Object.keys(simulacoes).forEach(id => {
-                const sim = simulacoes[id];
-                if (sim.concluido) return;
-
-                if (sim.ocorrencia.includes('Pane Mecânica')) {
-                    const miniStatus = document.getElementById(`mini-status-${id}`);
-                    if (miniStatus) miniStatus.innerText = '🛑 Parado (Pane)';
-                    return;
+        function atualizarDinamico(v) {
+            const pos = posicaoAtual(v);
+            if (pos) {
+                if (!marcadorVeiculo) {
+                    const icone = L.divIcon({
+                        html: `<div style="font-size:28px; filter:drop-shadow(0 2px 4px rgba(0,0,0,0.5));">${iconeTipo(v.tipoVeiculo)}</div>`,
+                        className: '', iconSize: [32, 32], iconAnchor: [16, 16]
+                    });
+                    marcadorVeiculo = L.marker(pos, { icon: icone }).addTo(map);
+                } else {
+                    marcadorVeiculo.setLatLng(pos);
                 }
+            }
 
-                const fatorVelocidade = sim.ocorrencia.includes('Trânsito') ? 0.5 : 1;
-                const passo = Math.max(1, Math.floor((sim.pontos.length / 45) * fatorVelocidade));
-                
-                sim.indiceAtual += passo;
-                if (sim.indiceAtual >= sim.pontos.length - 1) {
-                    sim.indiceAtual = sim.pontos.length - 1;
-                    sim.concluido = true;
-                }
-
-                const porcentagem = Math.round((sim.indiceAtual / (sim.pontos.length - 1)) * 100);
-                
-                // Salva a porcentagem atual no banco de dados SQLite local
-                fetch('/api/progresso', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ id: Number(id), progresso: porcentagem })
-                });
-
-                const miniStatus = document.getElementById(`mini-status-${id}`);
-                if (miniStatus) {
-                    miniStatus.innerText = sim.concluido ? '✅ Entregue' : `Em trânsito (${porcentagem}%)`;
-                }
-
-                if (Number(id) === Number(pedidoSelecionadoId)) {
-                    const novaPos = sim.pontos[sim.indiceAtual];
-                    if (marcadorVeiculoAtual) marcadorVeiculoAtual.setLatLng(novaPos);
-                    renderizarEspecificacoes(sim);
-                }
+            v.paradas.forEach((p, i) => {
+                if (marcadoresParadas[p.id]) marcadoresParadas[p.id].setIcon(iconeParada(i + 1, p.status));
             });
+
+            renderizarEspecificacoes(v);
         }
 
-        function renderizarEspecificacoes(sim) {
-            const porcentagem = Math.round((sim.indiceAtual / (sim.pontos.length - 1)) * 100);
-            const statusTexto = sim.concluido ? 'ENTREGUE NO DESTINO' : (sim.ocorrencia.includes('Pane') ? 'EM MANUTENÇÃO NA VIA' : 'EM ROTA DE ENTREGA');
-            const corStatus = sim.concluido ? '#15803d' : (sim.ocorrencia !== 'Normal' ? '#dc2626' : '#FF6B00');
+        async function selecionarViagem(id) {
+            const v = viagens.find(x => x.id === id);
+            if (!v) return;
+            selecionadaId = id;
+
+            if (!rotasCache[id]) {
+                try {
+                    const res = await fetch(`/api/viagens/${id}/rota`);
+                    const rota = await res.json();
+                    if (Array.isArray(rota) && rota.length > 0) rotasCache[id] = rota;
+                } catch (err) {
+                    console.error('Erro ao carregar rota:', err);
+                }
+            }
+
+            desenharEstatico(v, true);
+            atualizarDinamico(v);
+            renderLista();
+        }
+
+        function renderizarEspecificacoes(v) {
+            const porcentagem = Math.round(v.progresso);
+            const parado = String(v.ocorrencia).includes('Pane');
+            const statusTexto = parado ? 'EM MANUTENÇÃO NA VIA' : 'EM ROTA DE ENTREGA';
+            const corStatus = v.ocorrencia !== 'Normal' ? '#dc2626' : '#FF6B00';
 
             document.getElementById('detalhesVeiculo').innerHTML = `
                 <div class="spec-item">
@@ -251,18 +226,56 @@
                     <div class="barra-progresso">
                         <div class="barra-preenchimento" style="width: ${porcentagem}%; background: ${corStatus};"></div>
                     </div>
-                    <small style="margin-top:4px;">Progresso Salvo: ${porcentagem}%</small>
+                    <small style="margin-top:4px;">Progresso da viagem: ${porcentagem}%</small>
                 </div>
-                <div class="spec-item"><small>VEÍCULO E PLACA</small><strong>${sim.tipo} - ${sim.placa}</strong></div>
-                <div class="spec-item"><small>MOTORISTA</small><strong>${sim.motorista}</strong></div>
-                <div class="spec-item"><small>OCORRÊNCIA</small><strong style="color: ${sim.ocorrencia === 'Normal' ? '#15803d' : '#dc2626'};">${sim.ocorrencia}</strong></div>
-                <div class="spec-item"><small>CLIENTE</small><strong>${sim.pedido.codigo} - ${sim.pedido.cliente}</strong></div>
-                <div class="spec-item"><small>MATERIAL</small><strong>${sim.pedido.produto} (${sim.pedido.quantidade} un.)</strong></div>
-                <div class="spec-item"><small>DESTINO</small><strong>${sim.pedido.endereco}</strong></div>
+                <div class="spec-item"><small>VEÍCULO E PLACA</small><strong>${esc(v.tipoVeiculo)} - ${esc(v.placa)}</strong></div>
+                <div class="spec-item"><small>MOTORISTA</small><strong>${esc(v.motorista)}</strong></div>
+                <div class="spec-item"><small>OCORRÊNCIA</small><strong style="color: ${v.ocorrencia === 'Normal' ? '#15803d' : '#dc2626'};">${esc(v.ocorrencia)}</strong></div>
+                ${v.paradas.map((p, i) => `
+                    <div class="spec-item">
+                        <small>ENTREGA ${i + 1} — ${esc(p.status).toUpperCase()}</small>
+                        <strong>${esc(p.codigo)} - ${esc(p.cliente)}</strong>
+                        <small>${esc(p.produto)} (${esc(p.quantidade)} un.)</small>
+                        <small>${esc(p.endereco)}</small>
+                    </div>
+                `).join('')}
             `;
         }
 
-        iniciarCentral();
+        async function atualizar() {
+            if (carregando) return;
+            carregando = true;
+            try {
+                const res = await fetch('/api/viagens');
+                if (!res.ok) throw new Error('Status ' + res.status);
+                viagens = await res.json();
+
+                if (viagens.length === 0) {
+                    selecionadaId = null;
+                    limparMapa();
+                    renderLista();
+                    document.getElementById('detalhesVeiculo').innerHTML =
+                        '<p style="color: #666; font-size: 14px;">Aguardando liberação de saída pelo setor de Transporte.</p>';
+                    return;
+                }
+
+                const atual = viagens.find(v => v.id === selecionadaId);
+                if (!atual) {
+                    await selecionarViagem(viagens[0].id);
+                } else {
+                    if (atual.ocorrencia !== ocorrenciaDesenhada) desenharEstatico(atual, false);
+                    atualizarDinamico(atual);
+                    renderLista();
+                }
+            } catch (err) {
+                console.error('Erro ao atualizar a torre de controle:', err);
+            } finally {
+                carregando = false;
+            }
+        }
+
+        atualizar();
+        setInterval(atualizar, 2000);
     </script>
 </body>
 </html>

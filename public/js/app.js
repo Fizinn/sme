@@ -69,7 +69,8 @@ function fazerLogout() {
     sair();
 }
 
-// ---------- Rastreio (tela inicial) ----------
+// ---------- Rastreio do cliente (tela inicial) ----------
+// Confere se o código existe e abre a página de rastreamento com o mapa.
 
 async function rastrearPedido() {
     const input = document.getElementById('codigoRastreio');
@@ -81,30 +82,19 @@ async function rastrearPedido() {
         return;
     }
 
-    try {
-        const res = await fetch('/api/pedidos');
-        const pedidos = await res.json();
-        const p = pedidos.find(x => String(x.codigo).toUpperCase() === codigo);
+    box.innerHTML = '<div class="resultado-rastreio">🔎 Consultando...</div>';
 
-        if (!p) {
+    try {
+        const res = await fetch('/api/rastreio/' + encodeURIComponent(codigo));
+        if (res.status === 404) {
             box.innerHTML = '<div class="resultado-rastreio">Pedido não encontrado. Confira o código e tente de novo.</div>';
             return;
         }
-
-        const emTransito = p.status === 'Em Rota' || p.status === 'Entregue';
-        box.innerHTML = `
-            <div class="resultado-rastreio">
-                <p><strong>${esc(p.codigo)}</strong> ${badgeStatus(p.status)}</p>
-                <p><strong>Material:</strong> ${esc(p.produto)} (${esc(p.quantidade)} un.)</p>
-                <p><strong>Destino:</strong> ${esc(p.endereco)}</p>
-                <p><strong>Previsão:</strong> ${esc(p.dataPrevista || 'A definir')}</p>
-                ${emTransito ? `<p><strong>Progresso da entrega:</strong> ${esc(p.progresso || 0)}%</p>` : ''}
-                ${p.ocorrencia && p.ocorrencia !== 'Normal' && p.status === 'Em Rota' ? `<p><strong>Ocorrência:</strong> ${esc(p.ocorrencia)}</p>` : ''}
-            </div>
-        `;
+        if (!res.ok) throw new Error('Status ' + res.status);
+        window.location.href = 'rastreio.html?codigo=' + encodeURIComponent(codigo);
     } catch (err) {
         console.error('Erro ao rastrear:', err);
-        box.innerHTML = '<div class="resultado-rastreio">Não foi possível consultar agora. Tente novamente.</div>';
+        box.innerHTML = '<div class="resultado-rastreio">Não foi possível consultar agora. Tente novamente em instantes.</div>';
     }
 }
 
@@ -128,16 +118,27 @@ function iniciarPainel() {
     if (setor === 'vendas' || setor === 'admin') {
         document.getElementById('areaVendas').classList.remove('oculto');
     }
+    if (setor === 'transporte' || setor === 'admin') {
+        document.getElementById('areaFrota').classList.remove('oculto');
+    }
+    if (setor === 'admin') {
+        document.getElementById('formFrota').classList.remove('oculto');
+    }
 
-    carregarPedidos();
+    atualizarTudo();
 
-    // Atualiza sozinho, mas sem apagar o que a pessoa está digitando na tabela
+    // Atualiza sozinho, mas sem apagar o que a pessoa está mexendo na tabela
     setInterval(() => {
         const ativo = document.activeElement;
         const tabela = document.getElementById('tabelaPedidos');
         if (ativo && tabela && tabela.contains(ativo)) return;
-        carregarPedidos();
+        atualizarTudo();
     }, 5000);
+}
+
+function atualizarTudo() {
+    carregarPedidos();
+    carregarFrota();
 }
 
 async function carregarPedidos() {
@@ -175,9 +176,16 @@ function renderizarTabela(pedidos) {
         return;
     }
 
+    // Quantas entregas cada viagem tem (pra avisar quando o veículo é compartilhado)
+    const entregasPorViagem = {};
+    pedidos.forEach(p => {
+        if (p.viagemId) entregasPorViagem[p.viagemId] = (entregasPorViagem[p.viagemId] || 0) + 1;
+    });
+
     tbody.innerHTML = pedidos.map(p => {
         const saiu = p.status === 'Em Rota' || p.status === 'Entregue';
         const progresso = p.progresso || 0;
+        const compartilhada = p.viagemId && entregasPorViagem[p.viagemId] > 1;
 
         return `
             <tr>
@@ -193,6 +201,7 @@ function renderizarTabela(pedidos) {
                             <div style="width:${progresso}%; height:100%; background:#FF6B00;"></div>
                         </div>
                         <small>${progresso}%</small>` : ''}
+                    ${compartilhada ? `<br><small style="color:#004085;">🔗 Viagem compartilhada (${entregasPorViagem[p.viagemId]} entregas)</small>` : ''}
                     ${p.status === 'Em Rota' && p.ocorrencia && p.ocorrencia !== 'Normal'
                         ? `<br><small style="color:#dc2626; font-weight:bold;">⚠️ ${esc(p.ocorrencia)}</small>` : ''}
                 </td>
@@ -213,35 +222,22 @@ function acoesDoPedido(p, setor) {
         acoes.push(`<button style="${btn}" onclick="separarPedido(${p.id})">📦 Separar</button>`);
     }
 
-    // Transporte despacha o veículo
+    // Transporte despacha (escolhe o veículo da frota e vê quem está no mesmo caminho)
     if ((setor === 'transporte' || admin) && p.status === 'Separado') {
-        acoes.push(`
-            <select id="veic-${p.id}" style="${campo}">
-                <option>Caminhão Médio</option>
-                <option>Caminhão Pesado</option>
-                <option>Van</option>
-                <option>Moto</option>
-            </select>
-            <input type="text" id="placa-${p.id}" placeholder="Placa" style="${campo}">
-            <input type="text" id="mot-${p.id}" placeholder="Motorista" style="${campo}">
-            <select id="oc-${p.id}" style="${campo}">
-                <option>Normal</option>
-                <option>Trânsito Intenso</option>
-                <option>Pane Mecânica</option>
-            </select>
-            <button style="${btn}" onclick="despacharPedido(${p.id})">🚚 Despachar</button>
-        `);
+        acoes.push(`<button style="${btn}" onclick="abrirDespacho(${p.id})">🚚 Despachar</button>`);
     }
 
-    // Transporte acompanha e entrega
+    // Transporte acompanha: ocorrência da viagem e entrega manual
     if ((setor === 'transporte' || admin) && p.status === 'Em Rota') {
-        const opcoes = ['Normal', 'Trânsito Intenso', 'Pane Mecânica']
-            .map(o => `<option ${o === p.ocorrencia ? 'selected' : ''}>${o}</option>`).join('');
-        acoes.push(`
-            <select id="oc-${p.id}" style="${campo}">${opcoes}</select>
-            <button style="${btn}" onclick="atualizarOcorrencia(${p.id})">Atualizar ocorrência</button>
-            <button style="${btn} background:#15803d;" onclick="entregarPedido(${p.id})">✅ Entregar</button>
-        `);
+        if (p.viagemId) {
+            const opcoes = ['Normal', 'Trânsito Intenso', 'Pane Mecânica']
+                .map(o => `<option ${o === p.ocorrencia ? 'selected' : ''}>${o}</option>`).join('');
+            acoes.push(`
+                <select id="oc-${p.id}" style="${campo}" title="Vale para toda a viagem">${opcoes}</select>
+                <button style="${btn}" onclick="atualizarOcorrencia(${p.id})">Atualizar ocorrência</button>
+            `);
+        }
+        acoes.push(`<button style="${btn} background:#15803d;" onclick="entregarPedido(${p.id})">✅ Entregar</button>`);
     }
 
     // Vendas / admin podem excluir
@@ -273,52 +269,218 @@ async function cadastrarPedido() {
         document.getElementById(id).value = '';
     });
 
-    alert(`Pedido cadastrado! Código: ${data.codigo}`);
-    carregarPedidos();
+    let aviso = `Pedido cadastrado! Código: ${data.codigo}`;
+    if (!data.enderecoLocalizado) {
+        aviso += '\n\n⚠️ Não consegui localizar esse endereço no mapa. Se possível, exclua e cadastre de novo com rua, número, cidade e estado.';
+    }
+    alert(aviso);
+    atualizarTudo();
 }
 
 async function separarPedido(id) {
-    if (await chamarApi(`/api/estoque/${id}`)) carregarPedidos();
+    if (await chamarApi(`/api/estoque/${id}`)) atualizarTudo();
 }
 
-async function despacharPedido(id) {
-    const tipoVeiculo = document.getElementById(`veic-${id}`).value;
-    const placa = document.getElementById(`placa-${id}`).value.trim().toUpperCase();
-    const motorista = document.getElementById(`mot-${id}`).value.trim();
-    const ocorrencia = document.getElementById(`oc-${id}`).value;
+async function atualizarOcorrencia(pedidoId) {
+    const p = pedidosCache.find(x => x.id === pedidoId);
+    if (!p || !p.viagemId) return;
+
+    const ocorrencia = document.getElementById(`oc-${pedidoId}`).value;
+    if (await chamarApi(`/api/viagens/${p.viagemId}/ocorrencia`, 'POST', { ocorrencia })) atualizarTudo();
+}
+
+async function entregarPedido(id) {
+    if (await chamarApi(`/api/entregar/${id}`)) atualizarTudo();
+}
+
+async function excluirPedido(id) {
+    if (!confirm('Tem certeza que deseja excluir este pedido?')) return;
+    if (await chamarApi(`/api/pedidos/${id}`, 'DELETE')) atualizarTudo();
+}
+
+// ---------- Despacho (escolher veículo + pedidos no mesmo caminho) ----------
+
+function abrirDespacho(pedidoId) {
+    const p = pedidosCache.find(x => x.id === pedidoId);
+    if (!p) return;
+
+    fecharDespacho();
+
+    const fundo = document.createElement('div');
+    fundo.id = 'modalDespacho';
+    fundo.className = 'modal-fundo';
+    fundo.innerHTML = `
+        <div class="modal-caixa">
+            <h2>🚚 Despachar ${esc(p.codigo)}</h2>
+            <p><strong>${esc(p.cliente)}</strong><br><small>${esc(p.endereco)}</small></p>
+
+            <label for="despVeiculo" style="display:block; margin-top:15px; font-weight:bold;">Veículo e motorista</label>
+            <select id="despVeiculo"><option value="">Carregando frota...</option></select>
+
+            <div id="despSugestoes" class="sugestoes-box">🔎 Procurando pedidos no mesmo caminho...</div>
+
+            <div class="modal-botoes">
+                <button class="btn-secundario" onclick="fecharDespacho()">Cancelar</button>
+                <button id="btnConfirmarDespacho" onclick="confirmarDespacho(${p.id})">Confirmar despacho</button>
+            </div>
+        </div>
+    `;
+    fundo.addEventListener('click', e => { if (e.target === fundo) fecharDespacho(); });
+    document.body.appendChild(fundo);
+
+    carregarVeiculosDespacho();
+    carregarSugestoes(p.id);
+}
+
+function fecharDespacho() {
+    const modal = document.getElementById('modalDespacho');
+    if (modal) modal.remove();
+}
+
+async function carregarVeiculosDespacho() {
+    try {
+        const res = await fetch('/api/veiculos');
+        const veiculos = await res.json();
+        const select = document.getElementById('despVeiculo');
+        if (!select) return;
+
+        const livres = veiculos.filter(v => !v.emRota);
+
+        if (livres.length === 0) {
+            select.innerHTML = '<option value="">Nenhum veículo disponível agora</option>';
+            const botao = document.getElementById('btnConfirmarDespacho');
+            if (botao) botao.disabled = true;
+            return;
+        }
+
+        select.innerHTML = veiculos.map(v => `
+            <option value="${esc(v.placa)}" ${v.emRota ? 'disabled' : ''}>
+                ${esc(v.placa)} — ${esc(v.tipo)} — ${esc(v.motorista)}${v.emRota ? ' (em rota)' : ''}
+            </option>
+        `).join('');
+
+        // Seleciona o primeiro livre
+        select.value = livres[0].placa;
+    } catch (err) {
+        console.error('Erro ao carregar frota:', err);
+        const select = document.getElementById('despVeiculo');
+        if (select) select.innerHTML = '<option value="">Erro ao carregar a frota</option>';
+    }
+}
+
+async function carregarSugestoes(pedidoId) {
+    try {
+        const res = await fetch(`/api/sugestoes/${pedidoId}`);
+        const sugestoes = await res.json();
+        const box = document.getElementById('despSugestoes');
+        if (!box) return;
+
+        if (!Array.isArray(sugestoes) || sugestoes.length === 0) {
+            box.innerHTML = 'Nenhum outro pedido separado está no caminho deste destino. O veículo vai só com este pedido.';
+            return;
+        }
+
+        box.innerHTML = `
+            <strong>💡 Estes pedidos já separados estão no mesmo caminho.</strong><br>
+            <small>Marque para levar tudo no mesmo veículo e economizar uma viagem:</small>
+            ${sugestoes.map(s => `
+                <label class="sugestao">
+                    <input type="checkbox" class="chk-sugestao" value="${s.id}" checked>
+                    <strong>${esc(s.codigo)}</strong> — ${esc(s.cliente)}<br>
+                    <small>${esc(s.endereco)} · a ${s.distanciaKm} km da rota</small>
+                </label>
+            `).join('')}
+        `;
+    } catch (err) {
+        console.error('Erro ao buscar sugestões:', err);
+        const box = document.getElementById('despSugestoes');
+        if (box) box.innerHTML = 'Não foi possível verificar pedidos no mesmo caminho agora.';
+    }
+}
+
+async function confirmarDespacho(pedidoId) {
+    const select = document.getElementById('despVeiculo');
+    const placa = select ? select.value : '';
+
+    if (!placa) {
+        alert('Escolha um veículo disponível!');
+        return;
+    }
+
+    const extras = [...document.querySelectorAll('.chk-sugestao:checked')].map(c => Number(c.value));
+    const botao = document.getElementById('btnConfirmarDespacho');
+    botao.disabled = true;
+    botao.textContent = 'Despachando...';
+
+    const data = await chamarApi('/api/viagens', 'POST', { pedidoIds: [pedidoId, ...extras], placa });
+
+    if (!data) {
+        botao.disabled = false;
+        botao.textContent = 'Confirmar despacho';
+        return;
+    }
+
+    fecharDespacho();
+    alert(`Veículo ${placa} saiu com ${data.entregas} entrega(s)!`);
+    atualizarTudo();
+}
+
+// ---------- Frota ----------
+
+async function carregarFrota() {
+    const area = document.getElementById('areaFrota');
+    const corpo = document.getElementById('tabelaFrota');
+    if (!area || !corpo || area.classList.contains('oculto')) return;
+
+    try {
+        const res = await fetch('/api/veiculos');
+        if (!res.ok) throw new Error('Status ' + res.status);
+        const veiculos = await res.json();
+        const admin = getSessao().setor === 'admin';
+
+        if (veiculos.length === 0) {
+            corpo.innerHTML = '<tr><td colspan="5" style="text-align:center; color:#666;">Nenhum veículo cadastrado.</td></tr>';
+            return;
+        }
+
+        corpo.innerHTML = veiculos.map(v => `
+            <tr>
+                <td><strong>${esc(v.placa)}</strong></td>
+                <td>${esc(v.tipo)}</td>
+                <td>${esc(v.motorista)}</td>
+                <td>${v.emRota
+                    ? '<span class="badge status-EmRota">Em rota</span>'
+                    : '<span class="badge status-Entregue">Disponível</span>'}</td>
+                <td>${admin && !v.emRota
+                    ? `<button style="width:auto; padding:6px 10px; font-size:13px; background:#dc2626;" onclick="excluirVeiculo(${v.id})">🗑️ Remover</button>`
+                    : '<small>—</small>'}</td>
+            </tr>
+        `).join('');
+    } catch (err) {
+        console.error('Erro ao carregar frota:', err);
+    }
+}
+
+async function cadastrarVeiculo() {
+    const placa = document.getElementById('fvPlaca').value.trim();
+    const tipo = document.getElementById('fvTipo').value;
+    const motorista = document.getElementById('fvMotorista').value.trim();
 
     if (!placa || !motorista) {
         alert('Informe a placa e o motorista!');
         return;
     }
 
-    if (await chamarApi(`/api/transporte/${id}`, 'POST', { tipoVeiculo, placa, motorista, ocorrencia })) {
-        carregarPedidos();
+    if (await chamarApi('/api/veiculos', 'POST', { placa, tipo, motorista })) {
+        document.getElementById('fvPlaca').value = '';
+        document.getElementById('fvMotorista').value = '';
+        carregarFrota();
     }
 }
 
-async function atualizarOcorrencia(id) {
-    const p = pedidosCache.find(x => x.id === id);
-    if (!p) return;
-
-    const ocorrencia = document.getElementById(`oc-${id}`).value;
-    const corpo = { tipoVeiculo: p.tipoVeiculo, placa: p.placa, motorista: p.motorista, ocorrencia };
-
-    if (await chamarApi(`/api/transporte/${id}`, 'POST', corpo)) carregarPedidos();
-}
-
-async function entregarPedido(id) {
-    if (await chamarApi(`/api/entregar/${id}`)) carregarPedidos();
-}
-
-// Mantido por compatibilidade com o nome antigo
-function marcarEntregue(id) {
-    return entregarPedido(id);
-}
-
-async function excluirPedido(id) {
-    if (!confirm('Tem certeza que deseja excluir este pedido?')) return;
-    if (await chamarApi(`/api/pedidos/${id}`, 'DELETE')) carregarPedidos();
+async function excluirVeiculo(id) {
+    if (!confirm('Remover este veículo da frota?')) return;
+    if (await chamarApi(`/api/veiculos/${id}`, 'DELETE')) carregarFrota();
 }
 
 // ---------- Inicialização ----------

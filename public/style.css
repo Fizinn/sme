@@ -174,3 +174,71 @@ td {
 }
 
 .oculto { display: none; }
+/* Checkbox não pode herdar o width:100% dos inputs */
+input[type="checkbox"] {
+    width: auto;
+    margin: 0 8px 0 0;
+}
+
+/* Janela de despacho (painel) */
+.modal-fundo {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.6);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 2000;
+    padding: 20px;
+}
+
+.modal-caixa {
+    background: var(--branco);
+    border-radius: 8px;
+    border-top: 4px solid var(--laranja);
+    padding: 25px;
+    width: 100%;
+    max-width: 560px;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.modal-caixa h2 {
+    margin-bottom: 10px;
+}
+
+.modal-botoes {
+    display: flex;
+    gap: 10px;
+    justify-content: flex-end;
+    margin-top: 15px;
+}
+
+.modal-botoes button {
+    width: auto;
+}
+
+.modal-botoes button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.sugestoes-box {
+    margin: 12px 0;
+    padding: 12px;
+    background: #FFF3E8;
+    border: 1px solid var(--laranja);
+    border-radius: 6px;
+    font-size: 14px;
+}
+
+.sugestao {
+    display: block;
+    padding: 8px 0;
+    border-bottom: 1px solid #f0d9c4;
+    cursor: pointer;
+}
+
+.sugestao:last-child {
+    border-bottom: none;
+}
