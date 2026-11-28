@@ -30,7 +30,11 @@ function verificarSessao() {
 }
 
 function fazerLogin(event) {
-    event.preventDefault();
+    // Evita o erro caso o evento venha indefinido do HTML
+    if (event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+    }
+
     const usuario = document.getElementById('login-usuario').value;
     const senha = document.getElementById('login-senha').value;
 
