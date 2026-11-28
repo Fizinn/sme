@@ -34,7 +34,6 @@ function fazerLogin(event) {
         event.preventDefault();
     }
 
-    // Procura pelo ID novo ou pelo ID antigo para evitar erros de nulo
     const inputUser = document.getElementById('login-usuario') || document.getElementById('usuario');
     const inputPass = document.getElementById('login-senha') || document.getElementById('senha');
 
@@ -67,31 +66,33 @@ function fazerLogin(event) {
     .catch(err => console.error("Erro no login:", err));
 }
 
-ffunction mostrarPainelSetor(setor) {
+function fazerLogout() {
+    localStorage.clear();
+    location.reload();
+}
+
+function mostrarPainelSetor(setor) {
     console.log("Logado no setor:", setor);
 
-    // Tenta encontrar e ocultar o ecrã de login por vários IDs possíveis
     const loginDiv = document.getElementById('secao-login') || document.querySelector('.login-container') || document.getElementById('login-section');
     if (loginDiv) loginDiv.style.display = 'none';
 
-    // Tenta encontrar e mostrar o painel principal/app por vários IDs possíveis
     const appDiv = document.getElementById('secao-app') || document.getElementById('painel-sistema') || document.querySelector('.app-container');
     if (appDiv) {
         appDiv.style.display = 'block';
     } else {
-        // Se não achar uma div específica, tenta recarregar ou mostrar elementos escondidos
         document.querySelectorAll('.app-content, main, .container').forEach(el => {
             el.style.display = 'block';
         });
     }
 
-    // Ocultar secções específicas de acordo com o setor (se existirem no HTML)
     document.querySelectorAll('.setor-restrito').forEach(el => {
         if (!el.classList.contains(`setor-${setor}`) && setor !== 'admin') {
             el.style.display = 'none';
         }
     });
 }
+
 // ==========================================
 // LÓGICA DE PROGRESSO EM TEMPO REAL
 // ==========================================
@@ -102,7 +103,7 @@ function calcularProgresso(pedido) {
 
     const tempoSaida = new Date(pedido.hora_saida).getTime();
     const agora = Date.now();
-    const duracaoTotalMs = 15 * 60 * 1000; // 15 minutos estimados para a rota completa
+    const duracaoTotalMs = 15 * 60 * 1000;
     
     let progresso = ((agora - tempoSaida) / duracaoTotalMs) * 100;
     
@@ -118,10 +119,8 @@ function calcularProgresso(pedido) {
 // ==========================================
 function obterCoordenadasDestino(endereco) {
     if (endereco && endereco.toLowerCase().includes('guarapari')) {
-        // Coordenadas exatas para Guarapari (ex: Itapebussu)
         return [-20.655, -40.485];
     }
-    // Coordenadas padrão para Vitória / Vila Velha
     return [-20.315, -40.312];
 }
 
@@ -172,11 +171,9 @@ function abrirMapaParaPedido(pedido) {
     const modalElement = document.getElementById('modalMapa');
     if (!modalElement) return;
     
-    // Abrir modal do mapa (Bootstrap)
     const modal = new bootstrap.Modal(modalElement);
     modal.show();
 
-    // Aguardar o modal renderizar para inicializar o Leaflet
     setTimeout(() => {
         if (!mapa) {
             mapa = L.map('map').setView([-20.315, -40.312], 13);
@@ -187,24 +184,19 @@ function abrirMapaParaPedido(pedido) {
             mapa.invalidateSize();
         }
 
-        // Definir coordenadas de destino com base no endereço real (Guarapari ou Vitória)
         const coordsDestino = obterCoordenadasDestino(pedido.endereco);
-        const coordsOrigem = [-20.319, -40.334]; // Centro de distribuição base
+        const coordsOrigem = [-20.319, -40.334];
 
-        // Calcular posição atual do camião com base no progresso
         const progresso = calcularProgresso(pedido) / 100;
         const latAtual = coordsOrigem[0] + (coordsDestino[0] - coordsOrigem[0]) * progresso;
         const lngAtual = coordsOrigem[1] + (coordsDestino[1] - coordsOrigem[1]) * progresso;
 
-        // Limpar camadas anteriores
         if (marcadorCaminhao) mapa.removeLayer(marcadorCaminhao);
         if (polylineRota) mapa.removeLayer(polylineRota);
 
-        // Desenhar linha da rota
         polylineRota = L.polyline([coordsOrigem, coordsDestino], { color: 'orange', weight: 5 }).addTo(mapa);
         mapa.fitBounds(polylineRota.getBounds());
 
-        // Adicionar marcador do camião na posição calculada
         const iconeCaminhao = L.divIcon({
             html: '🚚',
             className: 'icone-caminhao',
@@ -217,7 +209,6 @@ function abrirMapaParaPedido(pedido) {
     }, 300);
 }
 
-// Ações de Atualização e Estado
 function marcarEntregue(id) {
     fetch(`/api/entregar/${id}`, { method: 'POST' })
         .then(res => res.json())
