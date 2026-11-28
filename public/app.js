@@ -30,13 +30,21 @@ function verificarSessao() {
 }
 
 function fazerLogin(event) {
-    // Evita o erro caso o evento venha indefinido do HTML
     if (event && typeof event.preventDefault === 'function') {
         event.preventDefault();
     }
 
-    const usuario = document.getElementById('login-usuario').value;
-    const senha = document.getElementById('login-senha').value;
+    // Procura pelo ID novo ou pelo ID antigo para evitar erros de nulo
+    const inputUser = document.getElementById('login-usuario') || document.getElementById('usuario');
+    const inputPass = document.getElementById('login-senha') || document.getElementById('senha');
+
+    if (!inputUser || !inputPass) {
+        alert("Erro: Não foi possível encontrar os campos de utilizador ou senha no HTML.");
+        return;
+    }
+
+    const usuario = inputUser.value;
+    const senha = inputPass.value;
 
     fetch('/api/login', {
         method: 'POST',
