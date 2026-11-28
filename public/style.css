@@ -1,0 +1,176 @@
+:root {
+    --laranja: #FF6B00;
+    --laranja-escuro: #e05e00;
+    --preto: #1A1A1A;
+    --cinza-escuro: #2D2D2D;
+    --cinza-claro: #F4F4F4;
+    --cinza-borda: #CCCCCC;
+    --branco: #FFFFFF;
+}
+
+* {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+}
+
+body {
+    background-color: var(--cinza-claro);
+    color: var(--preto);
+}
+
+/* Cabeçalho */
+header {
+    background-color: var(--preto);
+    color: var(--branco);
+    padding: 15px 30px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 4px solid var(--laranja);
+}
+
+.logo {
+    font-size: 24px;
+    font-weight: bold;
+    letter-spacing: 1px;
+}
+
+.logo span {
+    color: var(--laranja);
+}
+
+/* Tela Inicial (Login + Rastreio) */
+.container-inicio {
+    max-width: 1000px;
+    margin: 40px auto;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 30px;
+    padding: 0 20px;
+}
+
+.card {
+    background: var(--branco);
+    padding: 30px;
+    border-radius: 8px;
+    box-shadow: 0 4px 10px rgba(0,0,0,0.08);
+    border-top: 4px solid var(--laranja);
+}
+
+.card h2 {
+    margin-bottom: 15px;
+    color: var(--preto);
+}
+
+input, select, textarea {
+    width: 100%;
+    padding: 10px;
+    margin: 8px 0 15px;
+    border: 1px solid var(--cinza-borda);
+    border-radius: 5px;
+    font-size: 14px;
+}
+
+button {
+    background-color: var(--laranja);
+    color: var(--branco);
+    border: none;
+    padding: 12px 20px;
+    border-radius: 5px;
+    cursor: pointer;
+    font-weight: bold;
+    font-size: 15px;
+    width: 100%;
+    transition: 0.2s;
+}
+
+button:hover {
+    background-color: var(--laranja-escuro);
+}
+
+.btn-secundario {
+    background-color: var(--cinza-escuro);
+}
+
+/* Painel Interno */
+.container-painel {
+    max-width: 1200px;
+    margin: 25px auto;
+    padding: 0 20px;
+}
+
+.resumo-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 15px;
+    margin-bottom: 25px;
+}
+
+.stat-card {
+    background: var(--branco);
+    padding: 20px;
+    border-radius: 8px;
+    border-left: 5px solid var(--laranja);
+    box-shadow: 0 2px 6px rgba(0,0,0,0.06);
+}
+
+.stat-card h3 {
+    font-size: 14px;
+    color: #555;
+}
+
+.stat-card p {
+    font-size: 28px;
+    font-weight: bold;
+    margin-top: 5px;
+}
+
+/* Tabela de Pedidos */
+table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--branco);
+    margin-top: 15px;
+    border-radius: 8px;
+    overflow: hidden;
+}
+
+th {
+    background-color: var(--preto);
+    color: var(--branco);
+    padding: 12px;
+    text-align: left;
+    font-size: 14px;
+}
+
+td {
+    padding: 12px;
+    border-bottom: 1px solid #eee;
+    font-size: 14px;
+}
+
+.badge {
+    padding: 5px 10px;
+    border-radius: 12px;
+    font-size: 12px;
+    font-weight: bold;
+    background-color: #eee;
+}
+
+.status-Cadastrado { background: #e0e0e0; color: #333; }
+.status-Separado { background: #fff3cd; color: #856404; }
+.status-EmRota { background: #cce5ff; color: #004085; }
+.status-Entregue { background: #d4edda; color: #155724; }
+.status-Atrasado { background: #f8d7da; color: #721c24; }
+
+.resultado-rastreio {
+    margin-top: 20px;
+    padding: 15px;
+    background: var(--cinza-claro);
+    border-radius: 6px;
+    border-left: 4px solid var(--preto);
+}
+
+.oculto { display: none; }

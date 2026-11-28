@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Torre de Controle - AÇOTEL</title>
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        .layout-mapa { display: grid; grid-template-columns: 290px 1fr 320px; height: calc(100vh - 68px); background: #1A1A1A; }
+        .sidebar-frota, .sidebar-specs { background: #FFFFFF; padding: 20px; overflow-y: auto; border-right: 1px solid #ddd; }
+        .sidebar-specs { border-right: none; border-left: 1px solid #ddd; }
+        .card-veiculo { border: 2px solid #eee; border-left: 5px solid #FF6B00; border-radius: 6px; padding: 12px; margin-bottom: 12px; cursor: pointer; transition: 0.2s; }
+        .card-veiculo:hover, .card-veiculo.ativo { background: #FFF3E8; border-color: #FF6B00; }
+        #map { width: 100%; height: 100%; min-height: 400px; background: #aad3df; z-index: 1; }
+        .spec-item { margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid #eee; }
+        .spec-item small { color: #666; display: block; font-size: 12px; }
+        .spec-item strong { font-size: 15px; color: #1A1A1A; }
+        .barra-progresso { width: 100%; height: 10px; background: #eee; border-radius: 5px; overflow: hidden; margin-top: 6px; }
+        .barra-preenchimento { height: 100%; background: #FF6B00; width: 0%; transition: width 0.3s; }
+        .badge-ocorrencia { background: #fee2e2; color: #dc2626; padding: 4px 8px; border-radius: 4px; font-size: 12px; font-weight: bold; display: inline-block; margin-top: 5px; }
+        .badge-normal { background: #dcfce7; color: #15803d; padding: 4px 8px; border-radius: 4px; font-size: 12px; font-weight: bold; display: inline-block; margin-top: 5px; }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="logo">AÇO<span>TEL</span> | Torre de Controle Logístico</div>
+        <div style="display: flex; gap: 15px; align-items: center;">
+            <span style="color: #4ade80; font-size: 13px; font-weight: bold;">● GPS PERSISTENTE ATIVO</span>
+            <a href="painel.html" style="background: #333; color: white; padding: 8px 15px; border-radius: 5px; text-decoration: none; font-size: 14px;">← Voltar ao Painel</a>
+        </div>
+    </header>
+
+    <div class="layout-mapa">
+        <div class="sidebar-frota">
+            <h3 style="margin-bottom: 15px;">Frota em Operação</h3>
+            <div id="listaVeiculos">Verificando despachos...</div>
+        </div>
+
+        <div id="map"></div>
+
+        <div class="sidebar-specs">
+            <h3 style="margin-bottom: 15px;">Telemetria & Ocorrências</h3>
+            <div id="detalhesVeiculo">
+                <p style="color: #666;">Selecione um veículo para monitorar.</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const BASE_ACOTEL = [-20.3385, -40.2925]; // CD AÇOTEL
+
+        const map = L.map('map').setView(BASE_ACOTEL, 13);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© OpenStreetMap contributors | AÇOTEL Logística'
+        }).addTo(map);
+
+        L.marker(BASE_ACOTEL).addTo(map).bindPopup('<b>Centro de Distribuição AÇOTEL</b><br>Pátio de Expedição');
+
+        let simulacoes = {};
+        let pedidoSelecionadoId = null;
+        let camadaRotaAtual = null;
+        let marcadorDestinoAtual = null;
+        let marcadorVeiculoAtual = null;
+        let camadaAlertaTransito = null;
+        let marcadorOcorrencia = null;
+
+        async function iniciarCentral() {
+            const res = await fetch('/api/pedidos');
+            const pedidos = await res.json();
+
+            const emRota = pedidos.filter(p => p.status === 'Em Rota' && p.motorista && p.motorista !== '-' && p.placa && p.placa !== '-');
+            const listaDiv = document.getElementById('listaVeiculos');
+
+            if (emRota.length === 0) {
+                listaDiv.innerHTML = `
+                    <div style="background: #f8fafc; border: 1px dashed #cbd5e1; padding: 15px; border-radius: 6px; text-align: center; color: #475569;">
+                        <p style="font-weight: bold; margin-bottom: 8px;">⏸️ Pátio em Espera</p>
+                        <p style="font-size: 13px;">Nenhum veículo em trânsito no momento.</p>
+                    </div>
+                `;
+                document.getElementById('detalhesVeiculo').innerHTML = `<p style="color: #666; font-size: 14px;">Aguardando liberação de saída pelo setor de Transporte.</p>`;
+                return;
+            }
+
+            listaDiv.innerHTML = '';
+
+            for (const p of emRota) {
+                const iconeTipo = p.tipoVeiculo.includes('Moto') ? '🏍️' : '🚛';
+                const ocorrencia = p.ocorrencia || 'Normal';
+
+                await prepararRotaSimulada(p, p.progresso || 0);
+
+                let badgeHtml = ocorrencia === 'Normal' 
+                    ? `<span class="badge-normal">🟢 Operação Normal</span>` 
+                    : `<span class="badge-ocorrencia">⚠️ ${ocorrencia}</span>`;
+
+                listaDiv.innerHTML += `
+                    <div class="card-veiculo" id="card-${p.id}" onclick="selecionarVeiculo(${p.id})">
+                        <div style="display:flex; justify-content:space-between;">
+                            <strong>${iconeTipo} ${p.placa}</strong>
+                            <span style="font-size:11px; background:#FF6B00; color:white; padding:2px 6px; border-radius:4px;">${p.codigo}</span>
+                        </div>
+                        <div style="font-size:13px; margin-top:5px;">Mot: ${p.motorista}</div>
+                        <div style="font-size:12px; color:#555; margin-top:2px;">Cliente: ${p.cliente}</div>
+                        <div style="margin-top:6px;">${badgeHtml}</div>
+                        <div style="font-size:11px; color:#FF6B00; font-weight:bold; margin-top:5px;" id="mini-status-${p.id}">Em trânsito (${p.progresso || 0}%)</div>
+                    </div>
+                `;
+            }
+
+            if (emRota.length > 0) {
+                selecionarVeiculo(emRota[0].id);
+            }
+
+            setInterval(atualizarMovimentoFrota, 1000);
+        }
+
+        async function prepararRotaSimulada(pedido, progressoSalvo) {
+            let destinoCoords = [-20.3155, -40.3128];
+            try {
+                const geoRes = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(pedido.endereco)}`);
+                const geoData = await geoRes.json();
+                if (geoData && geoData.length > 0) {
+                    destinoCoords = [parseFloat(geoData[0].lat), parseFloat(geoData[0].lon)];
+                }
+            } catch (e) {}
+
+            let pontosRota = [BASE_ACOTEL, destinoCoords];
+            try {
+                const rotaRes = await fetch(`https://router.project-osrm.org/route/v1/driving/${BASE_ACOTEL[1]},${BASE_ACOTEL[0]};${destinoCoords[1]},${destinoCoords[0]}?overview=full&geometries=geojson`);
+                const rotaData = await rotaRes.json();
+                if (rotaData.routes && rotaData.routes.length > 0) {
+                    pontosRota = rotaData.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
+                }
+            } catch (e) {}
+
+            // Posiciona o veículo exatamente no ponto salvo no banco de dados SQLite
+            const indiceInicial = Math.floor((progressoSalvo / 100) * (pontosRota.length - 1));
+
+            simulacoes[pedido.id] = {
+                pedido,
+                motorista: pedido.motorista,
+                placa: pedido.placa,
+                tipo: pedido.tipoVeiculo,
+                ocorrencia: pedido.ocorrencia,
+                pontos: pontosRota,
+                indiceAtual: indiceInicial,
+                concluido: progressoSalvo >= 100
+            };
+        }
+
+        function selecionarVeiculo(id) {
+            pedidoSelecionadoId = id;
+            const sim = simulacoes[id];
+            if (!sim) return;
+
+            document.querySelectorAll('.card-veiculo').forEach(el => el.classList.remove('ativo'));
+            const card = document.getElementById(`card-${id}`);
+            if (card) card.classList.add('ativo');
+
+            if (camadaRotaAtual) map.removeLayer(camadaRotaAtual);
+            if (marcadorDestinoAtual) map.removeLayer(marcadorDestinoAtual);
+            if (marcadorVeiculoAtual) map.removeLayer(marcadorVeiculoAtual);
+            if (camadaAlertaTransito) map.removeLayer(camadaAlertaTransito);
+            if (marcadorOcorrencia) map.removeLayer(marcadorOcorrencia);
+
+            camadaRotaAtual = L.polyline(sim.pontos, { color: '#FF6B00', weight: 5, opacity: 0.85 }).addTo(map);
+
+            if (sim.ocorrencia !== 'Normal' && sim.pontos.length > 5) {
+                const meio = Math.floor(sim.pontos.length / 2);
+                const trechoAlerta = sim.pontos.slice(meio - 3, meio + 4);
+                
+                camadaAlertaTransito = L.polyline(trechoAlerta, { color: '#dc2626', weight: 8, dashArray: '5, 10', opacity: 0.9 }).addTo(map);
+
+                const iconeAlerta = L.divIcon({
+                    html: `<div style="background:#dc2626; color:white; padding:4px 8px; border-radius:4px; font-weight:bold; font-size:11px;">⚠️ ${sim.ocorrencia}</div>`,
+                    className: '', iconAnchor: [40, 15]
+                });
+                marcadorOcorrencia = L.marker(sim.pontos[meio], { icon: iconeAlerta }).addTo(map);
+            }
+
+            const fim = sim.pontos[sim.pontos.length - 1];
+            marcadorDestinoAtual = L.marker(fim).addTo(map).bindPopup(`<b>Destino: ${sim.pedido.cliente}</b><br>${sim.pedido.endereco}`);
+
+            const emojiIcon = sim.tipo.includes('Moto') ? '🏍️' : '🚛';
+            const iconeCustom = L.divIcon({
+                html: `<div style="font-size:28px; filter:drop-shadow(0 2px 4px rgba(0,0,0,0.5));">${emojiIcon}</div>`,
+                className: '', iconSize: [32, 32], iconAnchor: [16, 16]
+            });
+
+            const posAtual = sim.pontos[sim.indiceAtual];
+            marcadorVeiculoAtual = L.marker(posAtual, { icon: iconeCustom }).addTo(map);
+
+            map.fitBounds(camadaRotaAtual.getBounds(), { padding: [50, 50] });
+            renderizarEspecificacoes(sim);
+        }
+
+        function atualizarMovimentoFrota() {
+            Object.keys(simulacoes).forEach(id => {
+                const sim = simulacoes[id];
+                if (sim.concluido) return;
+
+                if (sim.ocorrencia.includes('Pane Mecânica')) {
+                    const miniStatus = document.getElementById(`mini-status-${id}`);
+                    if (miniStatus) miniStatus.innerText = '🛑 Parado (Pane)';
+                    return;
+                }
+
+                const fatorVelocidade = sim.ocorrencia.includes('Trânsito') ? 0.5 : 1;
+                const passo = Math.max(1, Math.floor((sim.pontos.length / 45) * fatorVelocidade));
+                
+                sim.indiceAtual += passo;
+                if (sim.indiceAtual >= sim.pontos.length - 1) {
+                    sim.indiceAtual = sim.pontos.length - 1;
+                    sim.concluido = true;
+                }
+
+                const porcentagem = Math.round((sim.indiceAtual / (sim.pontos.length - 1)) * 100);
+                
+                // Salva a porcentagem atual no banco de dados SQLite local
+                fetch('/api/progresso', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: Number(id), progresso: porcentagem })
+                });
+
+                const miniStatus = document.getElementById(`mini-status-${id}`);
+                if (miniStatus) {
+                    miniStatus.innerText = sim.concluido ? '✅ Entregue' : `Em trânsito (${porcentagem}%)`;
+                }
+
+                if (Number(id) === Number(pedidoSelecionadoId)) {
+                    const novaPos = sim.pontos[sim.indiceAtual];
+                    if (marcadorVeiculoAtual) marcadorVeiculoAtual.setLatLng(novaPos);
+                    renderizarEspecificacoes(sim);
+                }
+            });
+        }
+
+        function renderizarEspecificacoes(sim) {
+            const porcentagem = Math.round((sim.indiceAtual / (sim.pontos.length - 1)) * 100);
+            const statusTexto = sim.concluido ? 'ENTREGUE NO DESTINO' : (sim.ocorrencia.includes('Pane') ? 'EM MANUTENÇÃO NA VIA' : 'EM ROTA DE ENTREGA');
+            const corStatus = sim.concluido ? '#15803d' : (sim.ocorrencia !== 'Normal' ? '#dc2626' : '#FF6B00');
+
+            document.getElementById('detalhesVeiculo').innerHTML = `
+                <div class="spec-item">
+                    <small>STATUS DA UNIDADE</small>
+                    <strong style="color: ${corStatus};">${statusTexto}</strong>
+                    <div class="barra-progresso">
+                        <div class="barra-preenchimento" style="width: ${porcentagem}%; background: ${corStatus};"></div>
+                    </div>
+                    <small style="margin-top:4px;">Progresso Salvo: ${porcentagem}%</small>
+                </div>
+                <div class="spec-item"><small>VEÍCULO E PLACA</small><strong>${sim.tipo} - ${sim.placa}</strong></div>
+                <div class="spec-item"><small>MOTORISTA</small><strong>${sim.motorista}</strong></div>
+                <div class="spec-item"><small>OCORRÊNCIA</small><strong style="color: ${sim.ocorrencia === 'Normal' ? '#15803d' : '#dc2626'};">${sim.ocorrencia}</strong></div>
+                <div class="spec-item"><small>CLIENTE</small><strong>${sim.pedido.codigo} - ${sim.pedido.cliente}</strong></div>
+                <div class="spec-item"><small>MATERIAL</small><strong>${sim.pedido.produto} (${sim.pedido.quantidade} un.)</strong></div>
+                <div class="spec-item"><small>DESTINO</small><strong>${sim.pedido.endereco}</strong></div>
+            `;
+        }
+
+        iniciarCentral();
+    </script>
+</body>
+</html>

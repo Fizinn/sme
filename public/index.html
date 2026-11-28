@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AÇOTEL | Logística Integrada</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <header>
+        <div class="logo">AÇO<span>TEL</span> | Logística</div>
+        <div>Portal Integrado de Entregas</div>
+    </header>
+
+    <div class="container-login">
+        <div class="card">
+            <h2>Rastrear meu Pedido</h2>
+            <p>Digite o código fornecido pela AÇOTEL (ex: ACO-1234):</p>
+            <input type="text" id="codigoRastreio" placeholder="Ex: ACO-4582">
+            <button onclick="rastrearPedido()">Consultar Entrega</button>
+            <div id="resultadoRastreio"></div>
+        </div>
+
+        <div class="card">
+            <h2>Acesso Corporativo</h2>
+            <p>Entre com seu usuário de setor:</p>
+            <input type="text" id="usuario" placeholder="Usuário (vendas, estoque, transporte, admin)">
+            <input type="password" id="senha" placeholder="Senha (123)">
+            <button onclick="fazerLogin()" style="background: #1A1A1A;">Entrar no Sistema</button>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>

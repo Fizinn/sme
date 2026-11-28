@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Painel Logístico - AÇOTEL</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <header>
+        <div class="logo">AÇO<span>TEL</span> | Painel Operacional</div>
+        <div style="display: flex; align-items: center; gap: 15px;">
+            <a href="mapa.html" style="background: #FF6B00; color: white; padding: 8px 15px; border-radius: 5px; text-decoration: none; font-weight: bold; font-size: 14px;">🗺️ Torre de Controle ao Vivo</a>
+            <span id="infoUsuario"></span>
+            <button onclick="sair()" style="width: auto; padding: 8px 14px; background: #333;">Sair</button>
+        </div>
+    </header>
+
+    <div class="container-painel">
+        <div class="resumo-grid">
+            <div class="stat-card"><h3>Total de Pedidos</h3><p id="totalPedidos">0</p></div>
+            <div class="stat-card"><h3>Pendentes / Separação</h3><p id="totalPendentes">0</p></div>
+            <div class="stat-card"><h3>Em Transporte</h3><p id="totalRota">0</p></div>
+            <div class="stat-card"><h3>Entregues</h3><p id="totalEntregues">0</p></div>
+        </div>
+
+        <div id="areaVendas" class="card oculto" style="margin-bottom: 25px;">
+            <h2>Novo Pedido (Setor de Vendas)</h2>
+            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 15px;">
+                <input type="text" id="cliente" placeholder="Nome do Cliente / Empresa">
+                <input type="text" id="produto" placeholder="Material / Produto AÇOTEL">
+                <input type="number" id="quantidade" placeholder="Quantidade (un)">
+                <input type="text" id="endereco" placeholder="Endereço Completo (Ex: Av. Paulista, 1000, SP)">
+                <input type="date" id="dataPrevista">
+                <button onclick="cadastrarPedido()">Registrar Pedido</button>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>Gerenciamento Operacional de Pedidos</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Código</th>
+                        <th>Cliente / Endereço</th>
+                        <th>Material</th>
+                        <th>Veículo / Placa</th>
+                        <th>Motorista</th>
+                        <th>Status / Progresso</th>
+                        <th>Ações Operacionais</th>
+                    </tr>
+                </thead>
+                <tbody id="tabelaPedidos"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
