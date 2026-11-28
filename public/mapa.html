@@ -97,12 +97,18 @@
             ocorrenciaDesenhada = null;
         }
 
-        function posicaoAtual(v) {
-            const rota = rotasCache[v.id] || [];
-            if (rota.length === 0) return null;
-            const indice = Math.round((v.progresso / 100) * (rota.length - 1));
-            return rota[indice];
+        // Ponto exato da rota para um progresso (0-100), interpolando entre os vértices
+        function pontoNaRota(rota, progresso) {
+            if (!rota || rota.length === 0) return null;
+            const pos = (Math.max(0, Math.min(100, progresso)) / 100) * (rota.length - 1);
+            const i = Math.floor(pos);
+            const f = pos - i;
+            const a = rota[i];
+            const b = rota[Math.min(i + 1, rota.length - 1)];
+            return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
         }
+
+        const anim = { base: 0, vel: 0, t0: 0, exibido: 0, ultimo: 0, rota: [] };
 
         function statusMini(v) {
             if (String(v.ocorrencia).includes('Pane')) return '🛑 Parado (Pane)';
@@ -173,17 +179,21 @@
         }
 
         function atualizarDinamico(v) {
-            const pos = posicaoAtual(v);
-            if (pos) {
+            const rota = rotasCache[v.id] || [];
+            if (rota.length > 0) {
                 if (!marcadorVeiculo) {
                     const icone = L.divIcon({
                         html: `<div style="font-size:28px; filter:drop-shadow(0 2px 4px rgba(0,0,0,0.5));">${iconeTipo(v.tipoVeiculo)}</div>`,
                         className: '', iconSize: [32, 32], iconAnchor: [16, 16]
                     });
-                    marcadorVeiculo = L.marker(pos, { icon: icone }).addTo(map);
-                } else {
-                    marcadorVeiculo.setLatLng(pos);
+                    marcadorVeiculo = L.marker(pontoNaRota(rota, v.progresso), { icon: icone }).addTo(map);
+                    anim.exibido = v.progresso;
                 }
+                // O movimento em si é feito pela função animar(), que desliza o veículo pela rota
+                anim.rota = rota;
+                anim.base = v.progresso;
+                anim.vel = v.velocidade || 0;
+                anim.t0 = performance.now();
             }
 
             v.paradas.forEach((p, i) => {
@@ -273,6 +283,20 @@
                 carregando = false;
             }
         }
+
+        // Anima o veículo continuamente entre uma consulta e outra (sem "pulos")
+        function animar(agora) {
+            const dt = Math.min((agora - (anim.ultimo || agora)) / 1000, 1);
+            anim.ultimo = agora;
+            if (marcadorVeiculo && anim.rota.length > 0) {
+                const decorrido = Math.min((agora - anim.t0) / 1000, 4); // não "adivinha" mais que 4s à frente
+                const alvo = Math.min(100, anim.base + anim.vel * decorrido);
+                anim.exibido += (alvo - anim.exibido) * Math.min(1, dt * 3);
+                marcadorVeiculo.setLatLng(pontoNaRota(anim.rota, anim.exibido));
+            }
+            requestAnimationFrame(animar);
+        }
+        requestAnimationFrame(animar);
 
         atualizar();
         setInterval(atualizar, 2000);

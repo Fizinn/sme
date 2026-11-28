@@ -256,6 +256,13 @@ async function gerarCodigoUnico() {
     return 'ACO-' + Date.now().toString().slice(-6);
 }
 
+// Velocidade da simulação em % da rota por segundo (0 = parado). O navegador usa isso para animar o veículo.
+function velocidadeViagem(ocorrencia) {
+    const oc = ocorrencia || 'Normal';
+    if (oc.includes('Pane')) return 0;
+    return (100 / SEGUNDOS_POR_VIAGEM) * (oc.includes('Trânsito') ? 0.5 : 1);
+}
+
 // Se não sobrou nenhum pedido em rota na viagem, ela termina e o veículo fica livre
 async function verificarViagem(viagemId) {
     if (!viagemId) return;
@@ -471,6 +478,7 @@ app.get('/api/viagens', assincrono(async (req, res) => {
         "SELECT id, placa, tipoVeiculo, motorista, ocorrencia, status, progresso FROM viagens WHERE status = 'Em Rota' ORDER BY id DESC"
     );
     for (const v of viagens) {
+        v.velocidade = velocidadeViagem(v.ocorrencia);
         v.paradas = await dbAll(
             `SELECT id, codigo, cliente, produto, quantidade, endereco, status, progresso, pontoRota, lat, lng
              FROM pedidos WHERE viagemId = ? ORDER BY pontoRota`,
@@ -533,6 +541,7 @@ app.get('/api/rastreio/:codigo', assincrono(async (req, res) => {
                 ocorrencia: v.ocorrencia,
                 encerrada: v.status !== 'Em Rota',
                 progresso: v.progresso,
+                velocidade: v.status === 'Em Rota' ? velocidadeViagem(v.ocorrencia) : 0,
                 posicao: rota[indice] || null,
                 paradasAntes: p.status === 'Em Rota' ? antes.n : 0
             };
@@ -551,11 +560,10 @@ async function avancarViagens() {
     try {
         const viagens = await dbAll("SELECT id, progresso, ocorrencia FROM viagens WHERE status = 'Em Rota'");
         for (const v of viagens) {
-            const ocorrencia = v.ocorrencia || 'Normal';
-            if (ocorrencia.includes('Pane')) continue; // veículo parado
+            const velocidade = velocidadeViagem(v.ocorrencia); // % por segundo (0 = veículo parado)
+            if (velocidade === 0) continue;
 
-            const fator = ocorrencia.includes('Trânsito') ? 0.5 : 1;
-            const novo = Math.min(100, v.progresso + (100 / SEGUNDOS_POR_VIAGEM) * fator);
+            const novo = Math.min(100, v.progresso + velocidade);
 
             await dbRun('UPDATE viagens SET progresso = ? WHERE id = ?', [novo, v.id]);
             await dbRun(

@@ -71,6 +71,19 @@
         let rotaCarregada = false;
         let precisaAjustar = true;
         let timer = null;
+        let rotaPontos = [];
+        const anim = { base: 0, vel: 0, t0: 0, exibido: 0, ultimo: 0 };
+
+        // Ponto exato da rota para um progresso (0-100), interpolando entre os vértices
+        function pontoNaRota(rota, progresso) {
+            if (!rota || rota.length === 0) return null;
+            const pos = (Math.max(0, Math.min(100, progresso)) / 100) * (rota.length - 1);
+            const i = Math.floor(pos);
+            const f = pos - i;
+            const a = rota[i];
+            const b = rota[Math.min(i + 1, rota.length - 1)];
+            return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+        }
 
         function iconeVeiculo(tipo) {
             const t = String(tipo || '');
@@ -162,6 +175,7 @@
             }
 
             if (v && v.rota && !rotaCarregada) {
+                rotaPontos = v.rota;
                 linhaRota = L.polyline(v.rota, { color: '#FF6B00', weight: 5, opacity: 0.85 }).addTo(map);
                 rotaCarregada = true;
                 precisaAjustar = true;
@@ -171,9 +185,13 @@
                 if (!marcadorVeiculo) {
                     marcadorVeiculo = L.marker(v.posicao, { icon: iconeVeiculo(v.tipoVeiculo) }).addTo(map)
                         .bindPopup(`${esc(v.tipoVeiculo)} · ${esc(v.placa)}`);
-                } else {
-                    marcadorVeiculo.setLatLng(v.posicao);
+                    anim.exibido = v.progresso;
                 }
+                // O movimento em si é feito pela função animar(), que desliza o veículo pela rota
+                anim.base = v.progresso;
+                anim.vel = v.velocidade || 0;
+                anim.t0 = performance.now();
+                if (rotaPontos.length === 0) marcadorVeiculo.setLatLng(v.posicao);
             }
 
             if (precisaAjustar) ajustarZoom();
@@ -208,6 +226,20 @@
                 console.error('Erro ao consultar:', err);
             }
         }
+
+        // Anima o veículo continuamente entre uma consulta e outra (sem "pulos")
+        function animar(agora) {
+            const dt = Math.min((agora - (anim.ultimo || agora)) / 1000, 1);
+            anim.ultimo = agora;
+            if (marcadorVeiculo && rotaPontos.length > 0) {
+                const decorrido = Math.min((agora - anim.t0) / 1000, 4); // não "adivinha" mais que 4s à frente
+                const alvo = Math.min(100, anim.base + anim.vel * decorrido);
+                anim.exibido += (alvo - anim.exibido) * Math.min(1, dt * 3);
+                marcadorVeiculo.setLatLng(pontoNaRota(rotaPontos, anim.exibido));
+            }
+            requestAnimationFrame(animar);
+        }
+        requestAnimationFrame(animar);
 
         if (!codigo) {
             document.getElementById('infoPedido').innerHTML = '<div class="resultado-rastreio">Digite o código do seu pedido acima para acompanhar a entrega.</div>';
