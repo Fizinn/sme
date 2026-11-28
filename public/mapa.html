@@ -87,7 +87,7 @@
             listaDiv.innerHTML = '';
 
             for (const p of emRota) {
-                const iconeTipo = p.tipoVeiculo.includes('Moto') ? '🏍️' : '🚛';
+                const iconeTipo = (p.tipoVeiculo || '').includes('Moto') ? '🏍️' : '🚛';
                 const ocorrencia = p.ocorrencia || 'Normal';
 
                 await prepararRotaSimulada(p, p.progresso || 0);
@@ -143,8 +143,8 @@
                 pedido,
                 motorista: pedido.motorista,
                 placa: pedido.placa,
-                tipo: pedido.tipoVeiculo,
-                ocorrencia: pedido.ocorrencia,
+                tipo: pedido.tipoVeiculo || '',
+                ocorrencia: pedido.ocorrencia || 'Normal',
                 pontos: pontosRota,
                 indiceAtual: indiceInicial,
                 concluido: progressoSalvo >= 100
