@@ -67,21 +67,31 @@ function fazerLogin(event) {
     .catch(err => console.error("Erro no login:", err));
 }
 
-function fazerLogout() {
-    localStorage.clear();
-    location.reload();
-}
-
-function mostrarPainelSetor(setor) {
-    const loginDiv = document.getElementById('secao-login');
-    const appDiv = document.getElementById('secao-app');
-    if (loginDiv) loginDiv.style.display = 'none';
-    if (appDiv) appDiv.style.display = 'block';
-
-    // Ocultar secções consoante o setor se necessário
+ffunction mostrarPainelSetor(setor) {
     console.log("Logado no setor:", setor);
-}
 
+    // Tenta encontrar e ocultar o ecrã de login por vários IDs possíveis
+    const loginDiv = document.getElementById('secao-login') || document.querySelector('.login-container') || document.getElementById('login-section');
+    if (loginDiv) loginDiv.style.display = 'none';
+
+    // Tenta encontrar e mostrar o painel principal/app por vários IDs possíveis
+    const appDiv = document.getElementById('secao-app') || document.getElementById('painel-sistema') || document.querySelector('.app-container');
+    if (appDiv) {
+        appDiv.style.display = 'block';
+    } else {
+        // Se não achar uma div específica, tenta recarregar ou mostrar elementos escondidos
+        document.querySelectorAll('.app-content, main, .container').forEach(el => {
+            el.style.display = 'block';
+        });
+    }
+
+    // Ocultar secções específicas de acordo com o setor (se existirem no HTML)
+    document.querySelectorAll('.setor-restrito').forEach(el => {
+        if (!el.classList.contains(`setor-${setor}`) && setor !== 'admin') {
+            el.style.display = 'none';
+        }
+    });
+}
 // ==========================================
 // LÓGICA DE PROGRESSO EM TEMPO REAL
 // ==========================================
