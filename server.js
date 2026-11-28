@@ -1,136 +1,107 @@
 const express = require('express');
 const sqlite3 = require('sqlite3').verbose();
 const cors = require('cors');
+const path = require('path');
 
 const app = express();
-app.use(express.json());
 app.use(cors());
-app.use(express.static('public'));
+app.use(express.json());
+app.use(express.static(path.join(__dirname, 'public')));
 
-const db = new sqlite3.Database('./sme.db', (err) => {
-    if (err) console.error("Erro ao conectar:", err.message);
-    else console.log("Banco de dados SQLite conectado.");
+// Ligação à base de dados SQLite
+const dbFile = path.join(__dirname, 'sme.db');
+const db = new sqlite3.Database(dbFile, (err) => {
+    if (err) {
+        console.error('Erro ao abrir a base de dados', err.message);
+    } else {
+        console.log('Base de dados SQLite conectada.');
+    }
 });
 
-db.serialize(() => {
-    db.run(`CREATE TABLE IF NOT EXISTS usuarios (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        usuario TEXT UNIQUE,
-        senha TEXT,
-        setor TEXT
-    )`);
+// Criar tabela de pedidos com campos de controlo de tempo em rota
+db.run(`CREATE TABLE IF NOT EXISTS pedidos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    codigo TEXT,
+    cliente TEXT,
+    endereco TEXT,
+    produto TEXT,
+    caminhao TEXT,
+    motorista TEXT,
+    status TEXT,
+    hora_saida TEXT,
+    duracao_minutos INTEGER DEFAULT 15
+)`);
 
-    db.run(`CREATE TABLE IF NOT EXISTS pedidos (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        codigo TEXT,
-        cliente TEXT,
-        produto TEXT,
-        quantidade INTEGER,
-        endereco TEXT,
-        dataPrevista TEXT,
-        status TEXT DEFAULT 'Cadastrado',
-        tipoVeiculo TEXT DEFAULT 'Caminhão Médio',
-        placa TEXT DEFAULT 'ABC-1D23',
-        motorista TEXT DEFAULT 'Roberto Silva',
-        ocorrencia TEXT DEFAULT 'Normal',
-        progresso INTEGER DEFAULT 0
-    )`, () => {
-        // Garante a coluna progresso caso a tabela já exista
-        db.run("ALTER TABLE pedidos ADD COLUMN progresso INTEGER DEFAULT 0", () => {});
-
-        db.get("SELECT COUNT(*) as total FROM usuarios", (err, row) => {
-            if (row && row.total === 0) {
-                const stmt = db.prepare("INSERT INTO usuarios (usuario, senha, setor) VALUES (?, ?, ?)");
-                stmt.run("vendas", "123", "vendas");
-                stmt.run("estoque", "123", "estoque");
-                stmt.run("transporte", "123", "transporte");
-                stmt.run("atendimento", "123", "atendimento");
-                stmt.run("admin", "123", "admin");
-                stmt.finalize();
-            }
-        });
-    });
-});
-
-app.post('/api/login', (req, res) => {
-    const { usuario, senha } = req.body;
-    db.get("SELECT * FROM usuarios WHERE usuario = ? AND senha = ?", [usuario, senha], (err, row) => {
-        if (err) return res.status(500).json({ erro: err.message });
-        if (!row) return res.status(401).json({ erro: "Usuário ou senha inválidos!" });
-        res.json({ mensagem: "Login bem-sucedido", usuario: row.usuario, setor: row.setor });
-    });
-});
-
+// Rota para listar todos os pedidos
 app.get('/api/pedidos', (req, res) => {
-    db.all("SELECT * FROM pedidos ORDER BY id DESC", [], (err, rows) => {
-        if (err) return res.status(500).json({ erro: err.message });
+    db.all("SELECT * FROM pedidos", [], (err, rows) => {
+        if (err) {
+            return res.status(500).json({ error: err.message });
+        }
         res.json(rows);
     });
 });
 
+// Rota para criar um novo pedido
 app.post('/api/pedidos', (req, res) => {
-    const { cliente, produto, quantidade, endereco, dataPrevista } = req.body;
-    const codigo = 'ACO-' + Math.floor(1000 + Math.random() * 9000);
-    
-    db.run(`INSERT INTO pedidos (codigo, cliente, produto, quantidade, endereco, dataPrevista, status, progresso) VALUES (?, ?, ?, ?, ?, ?, 'Cadastrado', 0)`,
-        [codigo, cliente, produto, quantidade, endereco, dataPrevista], function(err) {
-            if (err) return res.status(500).json({ erro: err.message });
-            res.json({ mensagem: "Pedido cadastrado!", id: this.lastID, codigo });
-        }
-    );
-});
+    const { codigo, cliente, endereco, produto, caminhao, motorista } = req.body;
+    const status = 'Em Rota';
+    const hora_saida = new Date().toISOString(); // Regista o momento exato da saída
+    const duracao_minutos = 15; // Duração estimada da rota em minutos
 
-app.post('/api/estoque/:id', (req, res) => {
-    db.run(`UPDATE pedidos SET status = 'Separado' WHERE id = ?`, [req.params.id], (err) => {
-        if (err) return res.status(500).json({ erro: err.message });
-        res.json({ mensagem: "Separado no estoque!" });
+    const sql = `INSERT INTO pedidos (codigo, cliente, endereco, produto, caminhao, motorista, status, hora_saida, duracao_minutos) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    
+    db.run(sql, [codigo, cliente, endereco, produto, caminhao, motorista, status, hora_saida, duracao_minutos], function(err) {
+        if (err) {
+            return res.status(500).json({ error: err.message });
+        }
+        res.json({ 
+            id: this.lastID, 
+            codigo, 
+            cliente, 
+            endereco, 
+            produto, 
+            caminhao, 
+            motorista, 
+            status, 
+            hora_saida 
+        });
     });
 });
 
-app.post('/api/transporte/:id', (req, res) => {
+// Rota para atualizar o status do pedido (ex: marcar como Entregue)
+app.put('/api/pedidos/:id/status', (req, res) => {
+    const { status } = req.body;
     const { id } = req.params;
-    const { tipoVeiculo, placa, motorista, ocorrencia } = req.body;
-    
-    db.run(`UPDATE pedidos SET tipoVeiculo = ?, placa = ?, motorista = ?, ocorrencia = ?, status = 'Em Rota' WHERE id = ?`,
-        [tipoVeiculo, placa, motorista, ocorrencia || 'Normal', id], (err) => {
-            if (err) return res.status(500).json({ erro: err.message });
-            res.json({ mensagem: "Transporte atualizado!" });
+
+    let sql = "UPDATE pedidos SET status = ? WHERE id = ?";
+    let params = [status, id];
+
+    if (status === 'Em Rota') {
+        sql = "UPDATE pedidos SET status = ?, hora_saida = ? WHERE id = ?";
+        params = [status, new Date().toISOString(), id];
+    }
+
+    db.run(sql, params, function(err) {
+        if (err) {
+            return res.status(500).json({ error: err.message });
         }
-    );
-});
-
-// Salva a porcentagem exata do caminhão no banco de dados
-app.post('/api/progresso', (req, res) => {
-    const { id, progresso } = req.body;
-    db.run(`UPDATE pedidos SET progresso = ? WHERE id = ?`, [progresso, id], (err) => {
-        if (err) return res.status(500).json({ erro: err.message });
-        res.json({ ok: true });
+        res.json({ success: true, changes: this.changes });
     });
 });
 
-app.post('/api/entregar/:id', (req, res) => {
-    db.run(`UPDATE pedidos SET status = 'Entregue', progresso = 100, ocorrencia = 'Normal' WHERE id = ?`, [req.params.id], (err) => {
-        if (err) return res.status(500).json({ erro: err.message });
-        res.json({ mensagem: "Entregue!" });
-    });
-});
-
-// Exclusão robusta (compatível com DELETE e POST)
+// Rota para apagar um pedido
 app.delete('/api/pedidos/:id', (req, res) => {
-    db.run(`DELETE FROM pedidos WHERE id = ?`, [req.params.id], (err) => {
-        if (err) return res.status(500).json({ erro: err.message });
-        res.json({ mensagem: "Pedido excluído com sucesso!" });
+    const { id } = req.params;
+    db.run("DELETE FROM pedidos WHERE id = ?", id, function(err) {
+        if (err) {
+            return res.status(500).json({ error: err.message });
+        }
+        res.json({ success: true, deletedID: id });
     });
 });
 
-app.post('/api/excluir/:id', (req, res) => {
-    db.run(`DELETE FROM pedidos WHERE id = ?`, [req.params.id], (err) => {
-        if (err) return res.status(500).json({ erro: err.message });
-        res.json({ mensagem: "Pedido excluído com sucesso!" });
-    });
-});
-
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
     console.log(`Servidor rodando em http://localhost:${PORT}`);
 });
