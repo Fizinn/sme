@@ -48,6 +48,7 @@
         </div>
     </div>
 
+    <script src="/js/veiculos.js"></script>
     <script>
         const BASE_ACOTEL = [-20.3385, -40.2925]; // CD AÇOTEL
 
@@ -75,11 +76,7 @@
         let marcadorOcorrencia = null;
         let marcadorVeiculo = null;
         let marcadoresParadas = {}; // id do pedido -> marcador
-
-        function iconeTipo(tipo) {
-            const t = String(tipo || '');
-            return t.includes('Moto') ? '🏍️' : (t.includes('Van') ? '🚐' : '🚛');
-        }
+        const animador = Veiculos.criarAnimador();
 
         function iconeParada(numero, status) {
             const cor = status === 'Entregue' ? '#15803d' : '#1A1A1A';
@@ -93,22 +90,11 @@
             [camadaRota, camadaAlerta, marcadorOcorrencia, marcadorVeiculo].forEach(c => { if (c) map.removeLayer(c); });
             Object.values(marcadoresParadas).forEach(m => map.removeLayer(m));
             camadaRota = camadaAlerta = marcadorOcorrencia = marcadorVeiculo = null;
+            animador.definirMarcador(null, 0);
             marcadoresParadas = {};
             ocorrenciaDesenhada = null;
         }
 
-        // Ponto exato da rota para um progresso (0-100), interpolando entre os vértices
-        function pontoNaRota(rota, progresso) {
-            if (!rota || rota.length === 0) return null;
-            const pos = (Math.max(0, Math.min(100, progresso)) / 100) * (rota.length - 1);
-            const i = Math.floor(pos);
-            const f = pos - i;
-            const a = rota[i];
-            const b = rota[Math.min(i + 1, rota.length - 1)];
-            return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
-        }
-
-        const anim = { base: 0, vel: 0, t0: 0, exibido: 0, ultimo: 0, rota: [] };
 
         function statusMini(v) {
             if (String(v.ocorrencia).includes('Pane')) return '🛑 Parado (Pane)';
@@ -136,8 +122,8 @@
 
                 return `
                     <div class="card-veiculo ${v.id === selecionadaId ? 'ativo' : ''}" onclick="selecionarViagem(${v.id})">
-                        <div style="display:flex; justify-content:space-between;">
-                            <strong>${iconeTipo(v.tipoVeiculo)} ${esc(v.placa)}</strong>
+                        <div style="display:flex; justify-content:space-between; align-items:center;">
+                            <div style="display:flex; align-items:center; gap:8px;">${Veiculos.miniatura(v.tipoVeiculo, 38)}<strong>${esc(v.placa)}</strong></div>
                             <span style="font-size:11px; background:#FF6B00; color:white; padding:2px 6px; border-radius:4px;">${v.paradas.length} entrega(s)</span>
                         </div>
                         <div style="font-size:13px; margin-top:5px;">Mot: ${esc(v.motorista)}</div>
@@ -182,18 +168,11 @@
             const rota = rotasCache[v.id] || [];
             if (rota.length > 0) {
                 if (!marcadorVeiculo) {
-                    const icone = L.divIcon({
-                        html: `<div style="font-size:28px; filter:drop-shadow(0 2px 4px rgba(0,0,0,0.5));">${iconeTipo(v.tipoVeiculo)}</div>`,
-                        className: '', iconSize: [32, 32], iconAnchor: [16, 16]
-                    });
-                    marcadorVeiculo = L.marker(pontoNaRota(rota, v.progresso), { icon: icone }).addTo(map);
-                    anim.exibido = v.progresso;
+                    marcadorVeiculo = L.marker(Veiculos.pontoNaRota(rota, v.progresso), { icon: Veiculos.icone(v.tipoVeiculo), zIndexOffset: 1000 }).addTo(map);
+                    animador.definirMarcador(marcadorVeiculo, v.progresso);
                 }
-                // O movimento em si é feito pela função animar(), que desliza o veículo pela rota
-                anim.rota = rota;
-                anim.base = v.progresso;
-                anim.vel = v.velocidade || 0;
-                anim.t0 = performance.now();
+                // O movimento em si é feito pelo animador, que desliza e gira o veículo pela rota
+                animador.atualizar(rota, v.progresso, v.velocidade);
             }
 
             v.paradas.forEach((p, i) => {
@@ -283,20 +262,6 @@
                 carregando = false;
             }
         }
-
-        // Anima o veículo continuamente entre uma consulta e outra (sem "pulos")
-        function animar(agora) {
-            const dt = Math.min((agora - (anim.ultimo || agora)) / 1000, 1);
-            anim.ultimo = agora;
-            if (marcadorVeiculo && anim.rota.length > 0) {
-                const decorrido = Math.min((agora - anim.t0) / 1000, 4); // não "adivinha" mais que 4s à frente
-                const alvo = Math.min(100, anim.base + anim.vel * decorrido);
-                anim.exibido += (alvo - anim.exibido) * Math.min(1, dt * 3);
-                marcadorVeiculo.setLatLng(pontoNaRota(anim.rota, anim.exibido));
-            }
-            requestAnimationFrame(animar);
-        }
-        requestAnimationFrame(animar);
 
         atualizar();
         setInterval(atualizar, 2000);

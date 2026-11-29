@@ -46,17 +46,43 @@ async function fazerLogin(event) {
     const usuario = document.getElementById('usuario').value.trim();
     const senha = document.getElementById('senha').value;
 
+    // Na tela inicial o erro aparece dentro da janela de login; nas outras, em alerta
+    const caixaErro = document.getElementById('erroLogin');
+    const mostrarErro = (msg) => {
+        if (caixaErro) {
+            caixaErro.textContent = msg;
+            caixaErro.style.display = 'block';
+        } else {
+            alert(msg);
+        }
+    };
+    if (caixaErro) caixaErro.style.display = 'none';
+
     if (!usuario || !senha) {
-        alert('Informe usuário e senha!');
+        mostrarErro('Informe usuário e senha!');
         return;
     }
 
-    const data = await chamarApi('/api/login', 'POST', { usuario, senha });
-    if (!data) return;
+    try {
+        const res = await fetch('/api/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ usuario, senha })
+        });
+        const data = await res.json().catch(() => ({}));
 
-    localStorage.setItem('sme_usuario', data.usuario);
-    localStorage.setItem('sme_setor', data.setor);
-    window.location.href = 'painel.html';
+        if (!res.ok) {
+            mostrarErro(data.erro || 'Não foi possível entrar.');
+            return;
+        }
+
+        localStorage.setItem('sme_usuario', data.usuario);
+        localStorage.setItem('sme_setor', data.setor);
+        window.location.href = 'painel.html';
+    } catch (err) {
+        console.error('Erro no login:', err);
+        mostrarErro('Não foi possível falar com o servidor. Se estiver no Render, ele pode estar acordando: tente de novo em instantes.');
+    }
 }
 
 function sair() {
@@ -76,25 +102,34 @@ async function rastrearPedido() {
     const input = document.getElementById('codigoRastreio');
     const box = document.getElementById('resultadoRastreio');
     const codigo = input.value.trim().toUpperCase();
+    const aviso = (msg) => { box.innerHTML = `<div class="resultado-rastreio">${msg}</div>`; };
 
+    box.innerHTML = '';
     if (!codigo) {
-        box.innerHTML = '<div class="resultado-rastreio">Digite o código do pedido.</div>';
+        aviso('Digite o código do pedido.');
         return;
     }
 
-    box.innerHTML = '<div class="resultado-rastreio">🔎 Consultando...</div>';
+    // Tela de carregamento: caminhão chegando ao destino
+    Carregando.mostrar('Localizando seu pedido');
 
     try {
         const res = await fetch('/api/rastreio/' + encodeURIComponent(codigo));
+
         if (res.status === 404) {
-            box.innerHTML = '<div class="resultado-rastreio">Pedido não encontrado. Confira o código e tente de novo.</div>';
+            await Carregando.esconder(1500);
+            aviso('Pedido não encontrado. Confira o código e tente de novo.');
             return;
         }
         if (!res.ok) throw new Error('Status ' + res.status);
+
+        // Deixa o caminhão terminar de chegar antes de abrir o mapa
+        await Carregando.aguardarMinimo(2000);
         window.location.href = 'rastreio.html?codigo=' + encodeURIComponent(codigo);
     } catch (err) {
         console.error('Erro ao rastrear:', err);
-        box.innerHTML = '<div class="resultado-rastreio">Não foi possível consultar agora. Tente novamente em instantes.</div>';
+        await Carregando.esconder(800);
+        aviso('Não foi possível consultar agora. Tente novamente em instantes.');
     }
 }
 

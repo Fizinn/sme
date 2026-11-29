@@ -13,13 +13,14 @@
         .aviso-mapa { background: #FFF3E8; border: 1px solid var(--laranja); border-radius: 6px; padding: 10px 14px; margin-bottom: 12px; font-size: 14px; }
         .passos { list-style: none; margin: 15px 0; }
         .passos li { padding: 6px 0 6px 28px; position: relative; color: #888; font-size: 14px; }
-        .passos li::before { content: '○'; position: absolute; left: 4px; }
+        .passos li::before { content: ''; position: absolute; left: 4px; top: 11px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid #ccc; background: #fff; }
         .passos li.feito { color: #15803d; }
-        .passos li.feito::before { content: '✔'; }
+        .passos li.feito::before { background: #15803d; border-color: #15803d; }
         .passos li.atual { color: var(--laranja); font-weight: bold; }
-        .passos li.atual::before { content: '●'; }
+        .passos li.atual::before { background: var(--laranja); border-color: var(--laranja); box-shadow: 0 0 0 4px #ffe4cc; }
         .info-linha { margin-bottom: 10px; font-size: 14px; }
         .info-linha small { display: block; color: #666; font-size: 12px; }
+        .veiculo-linha { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
         .barra { width: 100%; height: 10px; background: #eee; border-radius: 5px; overflow: hidden; margin: 6px 0; }
         .barra div { height: 100%; background: var(--laranja); transition: width 0.5s; }
         .alerta-vermelho { background: #fee2e2; color: #b91c1c; padding: 8px 10px; border-radius: 6px; font-size: 13px; font-weight: bold; margin-top: 10px; }
@@ -49,6 +50,8 @@
         </div>
     </div>
 
+    <script src="/js/veiculos.js"></script>
+    <script src="/js/visual.js"></script>
     <script>
         const BASE_ACOTEL = [-20.3385, -40.2925];
         const codigo = (new URLSearchParams(location.search).get('codigo') || '').trim().toUpperCase();
@@ -68,31 +71,11 @@
         let marcadorDestino = null;
         let marcadorVeiculo = null;
         let linhaRota = null;
+        let rotaPontos = [];
         let rotaCarregada = false;
         let precisaAjustar = true;
         let timer = null;
-        let rotaPontos = [];
-        const anim = { base: 0, vel: 0, t0: 0, exibido: 0, ultimo: 0 };
-
-        // Ponto exato da rota para um progresso (0-100), interpolando entre os vértices
-        function pontoNaRota(rota, progresso) {
-            if (!rota || rota.length === 0) return null;
-            const pos = (Math.max(0, Math.min(100, progresso)) / 100) * (rota.length - 1);
-            const i = Math.floor(pos);
-            const f = pos - i;
-            const a = rota[i];
-            const b = rota[Math.min(i + 1, rota.length - 1)];
-            return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
-        }
-
-        function iconeVeiculo(tipo) {
-            const t = String(tipo || '');
-            const emoji = t.includes('Moto') ? '🏍️' : (t.includes('Van') ? '🚐' : '🚛');
-            return L.divIcon({
-                html: `<div style="font-size:30px; filter:drop-shadow(0 2px 4px rgba(0,0,0,0.5));">${emoji}</div>`,
-                className: '', iconSize: [34, 34], iconAnchor: [17, 17]
-            });
-        }
+        const animador = Veiculos.criarAnimador();
 
         function trocarCodigo() {
             const novo = document.getElementById('novoCodigo').value.trim().toUpperCase();
@@ -118,15 +101,15 @@
             precisaAjustar = false;
         }
 
-        function textoAmbiente(d) {
+        function textoSituacao(d) {
             const v = d.viagem;
             if (d.status === 'Cadastrado') return 'Pedido recebido! Em breve o material será separado no estoque.';
             if (d.status === 'Separado') return 'Material separado. Aguardando o veículo sair para a entrega.';
-            if (d.status === 'Entregue') return '✅ Pedido entregue com sucesso!';
+            if (d.status === 'Entregue') return 'Pedido entregue com sucesso!';
             if (v && v.paradasAntes > 0) {
                 return `O veículo ainda faz ${v.paradasAntes} entrega(s) antes da sua.`;
             }
-            return '🚚 Seu pedido é a próxima entrega!';
+            return 'Seu pedido é a próxima entrega!';
         }
 
         function renderizar(d) {
@@ -142,30 +125,32 @@
             let alerta = '';
             if (v && !v.encerrada && d.status === 'Em Rota') {
                 if (String(v.ocorrencia).includes('Pane')) {
-                    alerta = '<div class="alerta-vermelho">🛑 O veículo está parado por pane mecânica. Estamos resolvendo.</div>';
+                    alerta = '<div class="alerta-vermelho">O veículo está parado por pane mecânica. Estamos resolvendo.</div>';
                 } else if (String(v.ocorrencia).includes('Trânsito')) {
-                    alerta = '<div class="alerta-vermelho">🚦 Trânsito intenso no trajeto. A entrega pode atrasar.</div>';
+                    alerta = '<div class="alerta-vermelho">Trânsito intenso no trajeto. A entrega pode atrasar.</div>';
                 }
             }
 
             const veiculoHtml = v ? `
-                <div class="info-linha"><small>VEÍCULO</small><strong>${esc(v.tipoVeiculo)} · ${esc(v.placa)}</strong></div>
-                <div class="info-linha"><small>MOTORISTA</small><strong>${esc(v.motorista)}</strong></div>
+                <div class="veiculo-linha">
+                    ${Veiculos.miniatura(v.tipoVeiculo, 46)}
+                    <div class="info-linha" style="margin:0;"><small>VEÍCULO E MOTORISTA</small><strong>${esc(v.tipoVeiculo)} · ${esc(v.placa)}</strong><small style="font-size:13px; color:#333;">${esc(v.motorista)}</small></div>
+                </div>
             ` : '';
 
             document.getElementById('infoPedido').innerHTML = `
                 <div class="info-linha"><small>PEDIDO</small><strong style="font-size:18px;">${esc(d.codigo)}</strong></div>
                 <ul class="passos">${lista}</ul>
-                <p style="font-size:14px; margin-bottom:10px;">${textoAmbiente(d)}</p>
+                <p style="font-size:14px; margin-bottom:10px;">${textoSituacao(d)}</p>
                 ${d.status === 'Em Rota' ? `
                     <div class="barra"><div style="width:${d.progresso}%"></div></div>
                     <small>${d.progresso}% do caminho até você</small>` : ''}
                 ${alerta}
                 <hr style="margin: 15px 0; border: none; border-top: 1px solid #eee;">
+                ${veiculoHtml}
                 <div class="info-linha"><small>MATERIAL</small><strong>${esc(d.produto)} (${esc(d.quantidade)} un.)</strong></div>
                 <div class="info-linha"><small>ENTREGA EM</small><strong>${esc(d.endereco)}</strong></div>
                 <div class="info-linha"><small>PREVISÃO</small><strong>${esc(d.dataPrevista || 'A definir')}</strong></div>
-                ${veiculoHtml}
             `;
 
             // ----- Mapa -----
@@ -183,14 +168,12 @@
 
             if (v && v.posicao) {
                 if (!marcadorVeiculo) {
-                    marcadorVeiculo = L.marker(v.posicao, { icon: iconeVeiculo(v.tipoVeiculo) }).addTo(map)
+                    marcadorVeiculo = L.marker(v.posicao, { icon: Veiculos.icone(v.tipoVeiculo), zIndexOffset: 1000 }).addTo(map)
                         .bindPopup(`${esc(v.tipoVeiculo)} · ${esc(v.placa)}`);
-                    anim.exibido = v.progresso;
+                    animador.definirMarcador(marcadorVeiculo, v.progresso);
                 }
-                // O movimento em si é feito pela função animar(), que desliza o veículo pela rota
-                anim.base = v.progresso;
-                anim.vel = v.velocidade || 0;
-                anim.t0 = performance.now();
+                // O movimento em si é feito pelo animador, que desliza e gira o veículo pela rota
+                animador.atualizar(rotaPontos, v.progresso, v.velocidade);
                 if (rotaPontos.length === 0) marcadorVeiculo.setLatLng(v.posicao);
             }
 
@@ -199,9 +182,9 @@
             if (d.status === 'Em Rota') {
                 mostrarAviso(null);
             } else if (d.status === 'Entregue') {
-                mostrarAviso('✅ Entrega concluída. O trajeto percorrido está no mapa.');
+                mostrarAviso('Entrega concluída. O trajeto percorrido está no mapa.');
             } else {
-                mostrarAviso('📍 O veículo ainda não saiu. Assim que o pedido sair para entrega, a posição aparece aqui em tempo real.');
+                mostrarAviso('O veículo ainda não saiu. Assim que o pedido sair para entrega, a posição aparece aqui em tempo real.');
             }
 
             if (d.status === 'Entregue') pararAtualizacao();
@@ -227,27 +210,20 @@
             }
         }
 
-        // Anima o veículo continuamente entre uma consulta e outra (sem "pulos")
-        function animar(agora) {
-            const dt = Math.min((agora - (anim.ultimo || agora)) / 1000, 1);
-            anim.ultimo = agora;
-            if (marcadorVeiculo && rotaPontos.length > 0) {
-                const decorrido = Math.min((agora - anim.t0) / 1000, 4); // não "adivinha" mais que 4s à frente
-                const alvo = Math.min(100, anim.base + anim.vel * decorrido);
-                anim.exibido += (alvo - anim.exibido) * Math.min(1, dt * 3);
-                marcadorVeiculo.setLatLng(pontoNaRota(rotaPontos, anim.exibido));
+        async function iniciar() {
+            if (!codigo) {
+                document.getElementById('infoPedido').innerHTML = '<div class="resultado-rastreio">Digite o código do seu pedido acima para acompanhar a entrega.</div>';
+                return;
             }
-            requestAnimationFrame(animar);
-        }
-        requestAnimationFrame(animar);
-
-        if (!codigo) {
-            document.getElementById('infoPedido').innerHTML = '<div class="resultado-rastreio">Digite o código do seu pedido acima para acompanhar a entrega.</div>';
-        } else {
             document.getElementById('novoCodigo').value = codigo;
-            buscar();
+
+            Carregando.mostrar('Localizando seu pedido');
+            await buscar();
+            await Carregando.esconder(1200);
             timer = setInterval(buscar, 3000);
         }
+
+        iniciar();
     </script>
 </body>
 </html>
