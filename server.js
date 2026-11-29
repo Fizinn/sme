@@ -9,7 +9,7 @@ app.use(cors());
 app.use(express.static(path.join(__dirname, 'public')));
 
 // ---------- Configurações ----------
-const BASE_ACOTEL = [-20.3385, -40.2925];     // Centro de Distribuição AÇOTEL
+const BASE_ACOTEL = [-20.3385, -40.2925];     // Centro de Distribuição SME
 const DESTINO_PADRAO = [-20.3155, -40.3128];  // usado se o endereço não for achado no mapa
 const LIMITE_KM = 2;                          // até quantos km da rota um destino conta como "no caminho"
 const SEGUNDOS_POR_VIAGEM = Number(process.env.SEGUNDOS_POR_VIAGEM) || 60; // duração da simulação

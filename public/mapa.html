@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Torre de Controle - AÇOTEL</title>
+    <title>Torre de Controle - SME</title>
     <link rel="stylesheet" href="style.css">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -50,7 +50,7 @@
 
     <script src="/js/veiculos.js"></script>
     <script>
-        const BASE_ACOTEL = [-20.3385, -40.2925]; // CD AÇOTEL
+        const BASE_ACOTEL = [-20.3385, -40.2925]; // CD SME
 
         function esc(valor) {
             return String(valor ?? '').replace(/[&<>"']/g, c => ({
@@ -60,10 +60,10 @@
 
         const map = L.map('map').setView(BASE_ACOTEL, 13);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            attribution: '© OpenStreetMap contributors | AÇOTEL Logística'
+            attribution: '© OpenStreetMap contributors | SME Logística'
         }).addTo(map);
 
-        L.marker(BASE_ACOTEL).addTo(map).bindPopup('<b>Centro de Distribuição AÇOTEL</b><br>Pátio de Expedição');
+        L.marker(BASE_ACOTEL).addTo(map).bindPopup('<b>Centro de Distribuição SME</b><br>Pátio de Expedição');
 
         let viagens = [];
         let selecionadaId = null;

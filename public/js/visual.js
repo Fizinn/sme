@@ -50,7 +50,7 @@ const Visual = (function () {
 
     function cenaHero() {
         return `
-        <svg viewBox="0 0 640 480" class="cena-svg" role="img" aria-label="Caminhão da AÇOTEL a caminho de uma entrega" xmlns="http://www.w3.org/2000/svg">
+        <svg viewBox="0 0 640 480" class="cena-svg" role="img" aria-label="Caminhão da SME a caminho de uma entrega" xmlns="http://www.w3.org/2000/svg">
             <defs>
                 <linearGradient id="cena-ceu" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0" stop-color="#fff8f0"/>
