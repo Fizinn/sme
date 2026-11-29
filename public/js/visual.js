@@ -12,8 +12,8 @@ const Visual = (function () {
         <rect x="2" y="108" width="252" height="12" rx="3" fill="#2b2b2b"/>
         <rect x="0" y="0" width="172" height="110" rx="7" fill="#ffffff" stroke="#d3d3d3" stroke-width="2"/>
         <rect x="1" y="80" width="170" height="14" fill="#FF6B00"/>
-        <text x="22" y="50" textLength="62" lengthAdjust="spacingAndGlyphs" font-family="'Segoe UI', Arial, sans-serif" font-size="28" font-weight="800" fill="#1A1A1A">AÇO</text>
-        <text x="88" y="50" textLength="62" lengthAdjust="spacingAndGlyphs" font-family="'Segoe UI', Arial, sans-serif" font-size="28" font-weight="800" fill="#FF6B00">TEL</text>
+        <text x="22" y="50" textLength="62" lengthAdjust="spacingAndGlyphs" font-family="'Segoe UI', Arial, sans-serif" font-size="28" font-weight="800" fill="#1A1A1A">SME</text>
+        <text x="88" y="50" textLength="62" lengthAdjust="spacingAndGlyphs" font-family="'Segoe UI', Arial, sans-serif" font-size="28" font-weight="800" fill="#FF6B00">a</text>
         <text x="86" y="67" text-anchor="middle" font-family="'Segoe UI', Arial, sans-serif" font-size="10.5" font-weight="600" letter-spacing="3.5" fill="#8a8a8a">LOGÍSTICA</text>
         <rect x="178" y="2" width="5" height="26" rx="2" fill="#585858"/>
         <path d="M176 24 H222 Q236 24 244 46 L254 84 Q256 92 256 100 V112 H176 Z" fill="#FF6B00"/>
