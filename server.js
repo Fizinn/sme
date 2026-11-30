@@ -2,6 +2,7 @@ const express = require('express');
 const sqlite3 = require('sqlite3').verbose();
 const cors = require('cors');
 const path = require('path');
+const fs = require('fs');
 
 const app = express();
 app.use(express.json());
@@ -119,7 +120,7 @@ async function iniciarBanco() {
     await garantirColuna('pedidos', 'lng', 'REAL');
     await garantirColuna('pedidos', 'viagemId', 'INTEGER');
     await garantirColuna('pedidos', 'pontoRota', 'REAL');
-    for (const coluna of ['cep', 'rua', 'numero', 'bairro', 'cidade', 'uf', 'nomeLocal', 'precisao']) {
+    for (const coluna of ['cep', 'rua', 'numero', 'bairro', 'cidade', 'uf', 'nomeLocal', 'precisao', 'diagnostico']) {
         await garantirColuna('pedidos', coluna, 'TEXT');
     }
 
@@ -212,41 +213,107 @@ async function buscarJson(url, timeoutMs = 8000) {
 
 // ---------- Localização do endereço (CEP -> cidade -> rua/número) ----------
 // Regra principal: o resultado TEM que estar na cidade do CEP. Se o mapa devolver outra cidade, é descartado.
+// Vários serviços de mapa são usados em sequência: se um bloquear o servidor, o próximo assume.
 const INTERVALO_NOMINATIM_MS = Number(process.env.NOMINATIM_INTERVALO_MS) || 1100; // o serviço aceita 1 consulta por segundo
 let filaNominatim = Promise.resolve();
 let ultimaNominatim = 0;
+let nominatimFalhouEm = 0;
 
-function consultarNominatim(parametros) {
+// Se o Nominatim recusou o servidor há pouco, não insiste (evita esperar timeout em cada etapa)
+function nominatimIndisponivel() {
+    return Date.now() - nominatimFalhouEm < 2 * 60 * 1000;
+}
+
+async function lerJson(nome, url, log, timeoutMs = 8000) {
+    try {
+        return await buscarJson(url, timeoutMs);
+    } catch (err) {
+        if (log) log.push(`${nome}: falhou (${err.message})`);
+        return null;
+    }
+}
+
+function enfileirarNominatim(tarefaFn) {
     const tarefa = filaNominatim.then(async () => {
         const espera = INTERVALO_NOMINATIM_MS - (Date.now() - ultimaNominatim);
         if (espera > 0) await new Promise((r) => setTimeout(r, espera));
         ultimaNominatim = Date.now();
-
-        const qs = new URLSearchParams({ format: 'json', limit: '5', addressdetails: '1', countrycodes: 'br', ...parametros });
-        try {
-            const dados = await buscarJson(`https://nominatim.openstreetmap.org/search?${qs}`);
-            return Array.isArray(dados) ? dados : [];
-        } catch (err) {
-            console.error('Nominatim falhou:', err.message);
-            return [];
-        }
+        return tarefaFn();
     });
     filaNominatim = tarefa.catch(() => {});
     return tarefa;
+}
+
+const CAMPOS_CIDADE = ['city', 'town', 'village', 'municipality', 'county', 'city_district'];
+
+// Cada serviço devolve candidatos { coords, cidades, temNumero }, ou null se o serviço FALHOU (bloqueio, timeout...)
+async function candidatosNominatim(parametros, log) {
+    const qs = new URLSearchParams({ format: 'json', limit: '5', addressdetails: '1', countrycodes: 'br', ...parametros });
+    const dados = await enfileirarNominatim(() => lerJson('Nominatim', `https://nominatim.openstreetmap.org/search?${qs}`, log));
+    if (!Array.isArray(dados)) return null;
+    return dados.map((r) => ({
+        coords: [parseFloat(r.lat), parseFloat(r.lon)],
+        cidades: CAMPOS_CIDADE.map((k) => r.address && r.address[k]).filter(Boolean),
+        temNumero: !!(r.address && r.address.house_number)
+    }));
+}
+
+async function candidatosPhoton(q, log) {
+    const dados = await lerJson('Photon', `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5`, log);
+    if (!dados || !Array.isArray(dados.features)) return null;
+    return dados.features
+        .filter((f) => String((f.properties || {}).countrycode || '').toUpperCase() === 'BR')
+        .map((f) => ({
+            coords: [f.geometry.coordinates[1], f.geometry.coordinates[0]],
+            cidades: ['city', 'county', 'district', 'locality'].map((k) => f.properties[k]).filter(Boolean),
+            temNumero: !!f.properties.housenumber
+        }));
+}
+
+// Só o centro da cidade (serviço bem estável, usado como último recurso)
+async function candidatosOpenMeteo(cidade, estado, log) {
+    const dados = await lerJson('Open-Meteo', `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cidade)}&count=10&language=pt&countryCode=BR`, log);
+    if (!dados) return null;
+    const lista = Array.isArray(dados.results) ? dados.results : [];
+    return lista
+        .filter((r) => normalizar(r.admin1) === normalizar(estado))
+        .map((r) => ({ coords: [r.latitude, r.longitude], cidades: [r.name], temNumero: false }));
 }
 
 function normalizar(texto) {
     return String(texto || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 }
 
+// ---------- Lista de municípios do Brasil (arquivo dados/municipios.json, vem junto com o projeto) ----------
+// Fonte: github.com/kelvins/municipios-brasileiros (licença MIT, dados do IBGE). Funciona sem internet e sem chave.
+const INDICE_MUNICIPIOS = {};
+try {
+    const lista = JSON.parse(fs.readFileSync(path.join(__dirname, 'dados', 'municipios.json'), 'utf8'));
+    for (const [uf, tabela] of Object.entries(lista)) {
+        INDICE_MUNICIPIOS[uf] = {};
+        for (const [nome, coords] of Object.entries(tabela)) {
+            INDICE_MUNICIPIOS[uf][normalizar(nome).replace(/[^a-z0-9]/g, '')] = coords;
+        }
+    }
+    console.log(`Lista de municípios carregada (${Object.values(INDICE_MUNICIPIOS).reduce((n, t) => n + Object.keys(t).length, 0)} cidades).`);
+} catch (err) {
+    console.error('Lista de municípios NÃO carregada (dados/municipios.json):', err.message);
+}
+
+// Centro da cidade [lat, lng] ou null
+function centroDoMunicipio(cidade, uf) {
+    const tabela = INDICE_MUNICIPIOS[String(uf || '').toUpperCase()];
+    if (!tabela) return null;
+    return tabela[normalizar(cidade).replace(/[^a-z0-9]/g, '')] || null;
+}
+
+const RAIO_CIDADE_SEM_NOME_KM = 30; // resultado sem nome de cidade só vale se estiver perto do centro da cidade do CEP
+
 // true = é a cidade certa, false = é outra cidade, null = o resultado não diz a cidade
-function cidadeConfere(address, cidade) {
-    if (!address) return null;
+function cidadeConfere(nomes, cidade) {
+    if (!nomes || nomes.length === 0) return null;
     const alvo = normalizar(cidade);
-    const campos = ['city', 'town', 'village', 'municipality', 'county', 'city_district']
-        .map((k) => address[k]).filter(Boolean).map(normalizar);
-    if (campos.length === 0) return null;
-    return campos.some((c) => c === alvo || c.includes(alvo) || alvo.includes(c));
+    return nomes.map(normalizar).some((c) => c === alvo || c.includes(alvo) || alvo.includes(c));
 }
 
 function formatarCep(cep) {
@@ -263,39 +330,76 @@ function montarEndereco(e) {
 const RANK_PRECISAO = { cidade: 1, cep: 2, rua: 3, exata: 4, local: 4 };
 
 // e = { cep, rua, numero, bairro, cidade, uf, nomeLocal } -> { coords, precisao } ou null (nunca chuta outra cidade)
-async function localizarEndereco(e) {
+// `log` recebe o que aconteceu em cada serviço (serve de diagnóstico quando algo não é achado)
+async function localizarEndereco(e, log = []) {
     const estado = UF_NOMES[e.uf] || e.uf;
     const daCidade = { city: e.cidade, state: estado, country: 'Brazil' };
+    const comNumero = /\d/.test(e.numero || ''); // "S/N" não é número: não entra na busca
+    const lugar = [e.cidade, estado, 'Brasil'];
+    const textoRua = [comNumero ? `${e.rua}, ${e.numero}` : e.rua, e.bairro, ...lugar].filter(Boolean).join(', ');
+    const textoRuaSemNumero = [e.rua, e.bairro, ...lugar].filter(Boolean).join(', ');
 
-    const tentativas = [];
-    if (e.rua) tentativas.push({ chave: 'numero', params: { street: `${e.numero || ''} ${e.rua}`.trim(), ...daCidade } });
-    if (e.nomeLocal) tentativas.push({ chave: 'local', estrito: true, params: { q: `${e.nomeLocal}, ${e.cidade}, ${estado}, Brasil` } });
-    if (e.rua) {
-        tentativas.push({ chave: 'rua', params: { street: e.rua, ...daCidade } });
-        tentativas.push({ chave: 'rua', estrito: true, params: { q: [e.rua, e.bairro, e.cidade, estado, 'Brasil'].filter(Boolean).join(', ') } });
+    const nominatim = (params, estrito) => ({ nome: 'Nominatim', estrito, buscar: () => candidatosNominatim(params, log) });
+    const photon = (q) => ({ nome: 'Photon', estrito: true, buscar: () => candidatosPhoton(q, log) });
+    const openMeteo = { nome: 'Open-Meteo', estrito: false, buscar: () => candidatosOpenMeteo(e.cidade, estado, log) };
+    const centro = centroDoMunicipio(e.cidade, e.uf);
+    const listaMunicipios = {
+        nome: 'Lista de municípios', estrito: false,
+        buscar: async () => (centro ? [{ coords: centro, cidades: [e.cidade], temNumero: false }] : [])
+    };
+
+    const passos = [];
+    if (e.rua && comNumero) {
+        passos.push({ chave: 'numero', fontes: [nominatim({ street: `${e.numero} ${e.rua}`, ...daCidade }, false), photon(textoRua)] });
     }
-    if (e.cep) tentativas.push({ chave: 'cep', estrito: true, params: { postalcode: formatarCep(e.cep), country: 'Brazil' } });
-    tentativas.push({ chave: 'cidade', params: daCidade });
+    if (e.nomeLocal) {
+        passos.push({ chave: 'local', fontes: [nominatim({ q: `${e.nomeLocal}, ${e.cidade}, ${estado}, Brasil` }, true), photon(`${e.nomeLocal}, ${e.cidade}, ${estado}`)] });
+    }
+    if (e.rua) {
+        passos.push({ chave: 'rua', fontes: [nominatim({ street: e.rua, ...daCidade }, false), photon(textoRuaSemNumero)] });
+    }
+    if (e.cep) {
+        passos.push({ chave: 'cep', fontes: [nominatim({ postalcode: formatarCep(e.cep), country: 'Brazil' }, true)] });
+    }
+    passos.push({ chave: 'cidade', fontes: [listaMunicipios, nominatim(daCidade, false), openMeteo] });
 
     let reserva = null; // melhor resultado aproximado até agora
-    for (const t of tentativas) {
+    for (const passo of passos) {
         // Só vale a pena tentar se puder melhorar o que já temos
-        if (reserva && RANK_PRECISAO[t.chave] <= RANK_PRECISAO[reserva.precisao]) continue;
+        if (reserva && RANK_PRECISAO[passo.chave] <= RANK_PRECISAO[reserva.precisao]) continue;
 
-        const resultados = await consultarNominatim(t.params);
-        const achado = resultados.find((r) => {
-            const confere = cidadeConfere(r.address, e.cidade);
-            return confere === true || (confere === null && !t.estrito);
-        });
-        if (!achado) continue;
+        for (const fonte of passo.fontes) {
+            if (fonte.nome === 'Nominatim' && nominatimIndisponivel()) {
+                log.push(`${passo.chave}/Nominatim: pulado (recusou o servidor há pouco)`);
+                continue;
+            }
 
-        const coords = [parseFloat(achado.lat), parseFloat(achado.lon)];
-        const precisao = t.chave === 'numero'
-            ? (achado.address && achado.address.house_number ? 'exata' : 'rua')
-            : t.chave;
+            const candidatos = await fonte.buscar();
+            if (candidatos === null) {
+                if (fonte.nome === 'Nominatim') nominatimFalhouEm = Date.now();
+                continue; // o serviço falhou: tenta o próximo
+            }
 
-        if (precisao === 'exata' || precisao === 'local') return { coords, precisao };
-        if (!reserva || RANK_PRECISAO[precisao] > RANK_PRECISAO[reserva.precisao]) reserva = { coords, precisao };
+            const achado = candidatos.find((c) => {
+                const confere = cidadeConfere(c.cidades, e.cidade);
+                if (confere === true) return true;
+                if (confere === false) return false;
+                // O serviço não disse a cidade: vale se for de confiança OU se estiver perto do centro da cidade do CEP
+                const perto = centro && distKm(c.coords, centro) <= RAIO_CIDADE_SEM_NOME_KM;
+                return !fonte.estrito || !!perto;
+            });
+            if (!achado) {
+                log.push(`${passo.chave}/${fonte.nome}: ${candidatos.length} resultado(s), nenhum em ${e.cidade}`);
+                continue;
+            }
+
+            const precisao = passo.chave === 'numero' ? (achado.temNumero ? 'exata' : 'rua') : passo.chave;
+            if (precisao === 'exata' || precisao === 'local') return { coords: achado.coords, precisao };
+            if (!reserva || RANK_PRECISAO[precisao] > RANK_PRECISAO[reserva.precisao]) {
+                reserva = { coords: achado.coords, precisao };
+            }
+            break; // este passo já deu resultado; segue para o próximo
+        }
     }
     return reserva;
 }
@@ -323,30 +427,45 @@ async function buscarRota(pontos) {
     return interpolar(pontos);
 }
 
+const resumoLog = (log) => log.join(' | ').slice(0, 500) || null;
+
 // Devolve as coordenadas do pedido; se ainda não tiver, tenta localizar de novo pelo CEP/cidade guardados
 async function obterCoordenadas(pedido, tentarLocalizar = true) {
     if (pedido.lat != null && pedido.lng != null) return [pedido.lat, pedido.lng];
     if (!tentarLocalizar || !pedido.cidade || !pedido.uf) return null;
 
+    const log = [];
     const loc = await localizarEndereco({
         cep: pedido.cep, rua: pedido.rua, numero: pedido.numero, bairro: pedido.bairro,
         cidade: pedido.cidade, uf: pedido.uf, nomeLocal: pedido.nomeLocal
-    });
-    if (!loc) return null;
+    }, log);
+    if (!loc) {
+        await dbRun("UPDATE pedidos SET precisao = 'falhou', diagnostico = ? WHERE id = ?", [resumoLog(log), pedido.id]);
+        return null;
+    }
 
-    await dbRun('UPDATE pedidos SET lat = ?, lng = ?, precisao = ? WHERE id = ?', [loc.coords[0], loc.coords[1], loc.precisao, pedido.id]);
+    await dbRun('UPDATE pedidos SET lat = ?, lng = ?, precisao = ?, diagnostico = ? WHERE id = ?',
+        [loc.coords[0], loc.coords[1], loc.precisao, resumoLog(log), pedido.id]);
     pedido.lat = loc.coords[0];
     pedido.lng = loc.coords[1];
     pedido.precisao = loc.precisao;
     return loc.coords;
 }
 
-// Localiza o pedido no mapa sem fazer o usuário esperar (a busca pode levar vários segundos)
-function localizarEmSegundoPlano(id, end) {
-    localizarEndereco(end)
-        .then((loc) => (loc
-            ? dbRun('UPDATE pedidos SET lat = ?, lng = ?, precisao = ? WHERE id = ?', [loc.coords[0], loc.coords[1], loc.precisao, id])
-            : dbRun("UPDATE pedidos SET precisao = 'falhou' WHERE id = ?", [id])))
+// Localiza o pedido no mapa sem fazer o usuário esperar (a busca pode levar vários segundos).
+// Se o pedido já tem um ponto aproximado, só troca se achar um ponto mais preciso.
+function localizarEmSegundoPlano(id, end, atual) {
+    const log = [];
+    localizarEndereco(end, log)
+        .then((loc) => {
+            if (!loc) {
+                if (atual && atual.lat != null) return null; // mantém o ponto aproximado que já existia
+                return dbRun("UPDATE pedidos SET precisao = 'falhou', diagnostico = ? WHERE id = ?", [resumoLog(log), id]);
+            }
+            if (atual && atual.lat != null && RANK_PRECISAO[loc.precisao] <= RANK_PRECISAO[atual.precisao]) return null;
+            return dbRun('UPDATE pedidos SET lat = ?, lng = ?, precisao = ?, diagnostico = ? WHERE id = ?',
+                [loc.coords[0], loc.coords[1], loc.precisao, resumoLog(log), id]);
+        })
         .catch((err) => console.error(`Erro ao localizar o pedido ${id}:`, err.message));
 }
 
@@ -455,6 +574,57 @@ async function excluirPedido(req, res) {
 }
 app.delete('/api/pedidos/:id', assincrono(excluirPedido));
 app.post('/api/excluir/:id', assincrono(excluirPedido));
+
+// Tenta localizar de novo um pedido que ficou sem ponto no mapa (ou só com ponto aproximado)
+app.post('/api/pedidos/:id/localizar', assincrono(async (req, res) => {
+    const p = await dbGet('SELECT * FROM pedidos WHERE id = ?', [req.params.id]);
+    if (!p) return res.status(404).json({ erro: 'Pedido não encontrado!' });
+    if (!p.cidade || !p.uf) {
+        return res.status(400).json({ erro: 'Esse pedido é antigo e não tem CEP/cidade guardados. Exclua e cadastre de novo.' });
+    }
+    if (p.precisao === 'pendente') return res.json({ mensagem: 'Já estou procurando esse endereço no mapa.' });
+
+    if (p.lat == null) await dbRun("UPDATE pedidos SET precisao = 'pendente' WHERE id = ?", [p.id]);
+    localizarEmSegundoPlano(p.id, {
+        cep: p.cep, rua: p.rua, numero: p.numero, bairro: p.bairro, cidade: p.cidade, uf: p.uf, nomeLocal: p.nomeLocal
+    }, p);
+    res.json({ mensagem: 'Procurando o endereço no mapa de novo...' });
+}));
+
+// Diagnóstico: o servidor consegue falar com cada serviço de mapa/CEP? (abra no navegador)
+app.get('/api/diagnostico/mapa', assincrono(async (req, res) => {
+    const testes = [
+        ['Nominatim (mapa)', 'https://nominatim.openstreetmap.org/search?format=json&limit=1&city=Guarapari&state=Esp%C3%ADrito%20Santo&country=Brazil'],
+        ['Photon (mapa)', 'https://photon.komoot.io/api/?q=Guarapari%2C%20Esp%C3%ADrito%20Santo&limit=1'],
+        ['Open-Meteo (cidade)', 'https://geocoding-api.open-meteo.com/v1/search?name=Guarapari&count=3&language=pt&countryCode=BR'],
+        ['OSRM (rotas)', 'https://router.project-osrm.org/route/v1/driving/-40.2925,-20.3385;-40.5,-20.67?overview=false'],
+        ['ViaCEP', 'https://viacep.com.br/ws/29200000/json/']
+    ];
+    const resultados = await Promise.all(testes.map(async ([servico, url]) => {
+        const inicio = Date.now();
+        try {
+            const r = await fetch(url, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(8000) });
+            const corpo = (await r.text()).replace(/\s+/g, ' ').slice(0, 140);
+            return { servico, ok: r.ok, status: r.status, ms: Date.now() - inicio, amostra: corpo };
+        } catch (err) {
+            return { servico, ok: false, erro: err.message, ms: Date.now() - inicio };
+        }
+    }));
+    res.json(resultados);
+}));
+
+// Diagnóstico de UM endereço: mostra o resultado e o que aconteceu em cada serviço
+// Ex.: /api/diagnostico/endereco?cep=29230000&rua=Rua das Garças&numero=S/N&cidade=Anchieta&uf=ES
+app.get('/api/diagnostico/endereco', assincrono(async (req, res) => {
+    const q = (k) => String(req.query[k] || '').trim();
+    const e = { cep: q('cep').replace(/\D/g, ''), rua: q('rua'), numero: q('numero'), bairro: q('bairro'), cidade: q('cidade'), uf: q('uf').toUpperCase(), nomeLocal: q('nomeLocal') };
+    if (!e.cidade || !UF_NOMES[e.uf]) return res.status(400).json({ erro: 'Informe cidade e uf (ex: ?cidade=Anchieta&uf=ES&rua=...)' });
+
+    const log = [];
+    const inicio = Date.now();
+    const loc = await localizarEndereco(e, log);
+    res.json({ consulta: e, resultado: loc, passos: log, ms: Date.now() - inicio });
+}));
 
 // ---------- Frota (veículos e motoristas pré-definidos) ----------
 app.get('/api/veiculos', assincrono(async (req, res) => {
