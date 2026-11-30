@@ -9,13 +9,20 @@ app.use(cors());
 app.use(express.static(path.join(__dirname, 'public')));
 
 // ---------- Configurações ----------
-const BASE_ACOTEL = [-20.3385, -40.2925];     // Centro de Distribuição SME
-const DESTINO_PADRAO = [-20.3155, -40.3128];  // usado se o endereço não for achado no mapa
+const BASE_ACOTEL = [-20.3385, -40.2925];     // Centro de Distribuição AÇOTEL
 const LIMITE_KM = 2;                          // até quantos km da rota um destino conta como "no caminho"
 const SEGUNDOS_POR_VIAGEM = Number(process.env.SEGUNDOS_POR_VIAGEM) || 60; // duração da simulação
 const MAX_PONTOS_ROTA = 400;
 const OCORRENCIAS = ['Normal', 'Trânsito Intenso', 'Pane Mecânica'];
 const USER_AGENT = 'SME-Acotel/1.0 (projeto escolar)';
+
+const UF_NOMES = {
+    AC: 'Acre', AL: 'Alagoas', AP: 'Amapá', AM: 'Amazonas', BA: 'Bahia', CE: 'Ceará', DF: 'Distrito Federal',
+    ES: 'Espírito Santo', GO: 'Goiás', MA: 'Maranhão', MT: 'Mato Grosso', MS: 'Mato Grosso do Sul',
+    MG: 'Minas Gerais', PA: 'Pará', PB: 'Paraíba', PR: 'Paraná', PE: 'Pernambuco', PI: 'Piauí',
+    RJ: 'Rio de Janeiro', RN: 'Rio Grande do Norte', RS: 'Rio Grande do Sul', RO: 'Rondônia',
+    RR: 'Roraima', SC: 'Santa Catarina', SP: 'São Paulo', SE: 'Sergipe', TO: 'Tocantins'
+};
 
 // Frota pré-definida (só é criada se a tabela de veículos estiver vazia)
 const FROTA_INICIAL = [
@@ -112,6 +119,9 @@ async function iniciarBanco() {
     await garantirColuna('pedidos', 'lng', 'REAL');
     await garantirColuna('pedidos', 'viagemId', 'INTEGER');
     await garantirColuna('pedidos', 'pontoRota', 'REAL');
+    for (const coluna of ['cep', 'rua', 'numero', 'bairro', 'cidade', 'uf', 'nomeLocal', 'precisao']) {
+        await garantirColuna('pedidos', coluna, 'TEXT');
+    }
 
     // Pedidos "Em Rota" do modelo antigo (sem viagem) voltam pra fila para serem despachados de novo
     await dbRun("UPDATE pedidos SET status = 'Separado' WHERE status = 'Em Rota' AND viagemId IS NULL");
@@ -198,18 +208,94 @@ async function buscarJson(url, timeoutMs = 8000) {
     return res.json();
 }
 
-async function geocodificar(endereco) {
-    try {
-        const dados = await buscarJson(
-            `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=br&q=${encodeURIComponent(endereco)}`
-        );
-        if (Array.isArray(dados) && dados.length > 0) {
-            return [parseFloat(dados[0].lat), parseFloat(dados[0].lon)];
+// ---------- Localização do endereço (CEP -> cidade -> rua/número) ----------
+// Regra principal: o resultado TEM que estar na cidade do CEP. Se o mapa devolver outra cidade, é descartado.
+const INTERVALO_NOMINATIM_MS = Number(process.env.NOMINATIM_INTERVALO_MS) || 1100; // o serviço aceita 1 consulta por segundo
+let filaNominatim = Promise.resolve();
+let ultimaNominatim = 0;
+
+function consultarNominatim(parametros) {
+    const tarefa = filaNominatim.then(async () => {
+        const espera = INTERVALO_NOMINATIM_MS - (Date.now() - ultimaNominatim);
+        if (espera > 0) await new Promise((r) => setTimeout(r, espera));
+        ultimaNominatim = Date.now();
+
+        const qs = new URLSearchParams({ format: 'json', limit: '5', addressdetails: '1', countrycodes: 'br', ...parametros });
+        try {
+            const dados = await buscarJson(`https://nominatim.openstreetmap.org/search?${qs}`);
+            return Array.isArray(dados) ? dados : [];
+        } catch (err) {
+            console.error('Nominatim falhou:', err.message);
+            return [];
         }
-    } catch (err) {
-        console.error('Geocodificação falhou:', err.message);
+    });
+    filaNominatim = tarefa.catch(() => {});
+    return tarefa;
+}
+
+function normalizar(texto) {
+    return String(texto || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+}
+
+// true = é a cidade certa, false = é outra cidade, null = o resultado não diz a cidade
+function cidadeConfere(address, cidade) {
+    if (!address) return null;
+    const alvo = normalizar(cidade);
+    const campos = ['city', 'town', 'village', 'municipality', 'county', 'city_district']
+        .map((k) => address[k]).filter(Boolean).map(normalizar);
+    if (campos.length === 0) return null;
+    return campos.some((c) => c === alvo || c.includes(alvo) || alvo.includes(c));
+}
+
+function formatarCep(cep) {
+    const d = String(cep || '').replace(/\D/g, '');
+    return d.length === 8 ? `${d.slice(0, 5)}-${d.slice(5)}` : d;
+}
+
+function montarEndereco(e) {
+    const via = [e.rua, e.numero].filter(Boolean).join(', ') + (e.bairro ? ` - ${e.bairro}` : '');
+    const texto = [via, `${e.cidade} - ${e.uf}`, `CEP ${formatarCep(e.cep)}`].join(', ');
+    return e.nomeLocal ? `${e.nomeLocal} — ${texto}` : texto;
+}
+
+const RANK_PRECISAO = { cidade: 1, cep: 2, rua: 3, exata: 4, local: 4 };
+
+// e = { cep, rua, numero, bairro, cidade, uf, nomeLocal } -> { coords, precisao } ou null (nunca chuta outra cidade)
+async function localizarEndereco(e) {
+    const estado = UF_NOMES[e.uf] || e.uf;
+    const daCidade = { city: e.cidade, state: estado, country: 'Brazil' };
+
+    const tentativas = [];
+    if (e.rua) tentativas.push({ chave: 'numero', params: { street: `${e.numero || ''} ${e.rua}`.trim(), ...daCidade } });
+    if (e.nomeLocal) tentativas.push({ chave: 'local', estrito: true, params: { q: `${e.nomeLocal}, ${e.cidade}, ${estado}, Brasil` } });
+    if (e.rua) {
+        tentativas.push({ chave: 'rua', params: { street: e.rua, ...daCidade } });
+        tentativas.push({ chave: 'rua', estrito: true, params: { q: [e.rua, e.bairro, e.cidade, estado, 'Brasil'].filter(Boolean).join(', ') } });
     }
-    return null;
+    if (e.cep) tentativas.push({ chave: 'cep', estrito: true, params: { postalcode: formatarCep(e.cep), country: 'Brazil' } });
+    tentativas.push({ chave: 'cidade', params: daCidade });
+
+    let reserva = null; // melhor resultado aproximado até agora
+    for (const t of tentativas) {
+        // Só vale a pena tentar se puder melhorar o que já temos
+        if (reserva && RANK_PRECISAO[t.chave] <= RANK_PRECISAO[reserva.precisao]) continue;
+
+        const resultados = await consultarNominatim(t.params);
+        const achado = resultados.find((r) => {
+            const confere = cidadeConfere(r.address, e.cidade);
+            return confere === true || (confere === null && !t.estrito);
+        });
+        if (!achado) continue;
+
+        const coords = [parseFloat(achado.lat), parseFloat(achado.lon)];
+        const precisao = t.chave === 'numero'
+            ? (achado.address && achado.address.house_number ? 'exata' : 'rua')
+            : t.chave;
+
+        if (precisao === 'exata' || precisao === 'local') return { coords, precisao };
+        if (!reserva || RANK_PRECISAO[precisao] > RANK_PRECISAO[reserva.precisao]) reserva = { coords, precisao };
+    }
+    return reserva;
 }
 
 const cacheRotas = new Map();
@@ -235,16 +321,22 @@ async function buscarRota(pontos) {
     return interpolar(pontos);
 }
 
-// Devolve as coordenadas do pedido (tenta localizar o endereço de novo se ainda não tiver)
-async function obterCoordenadas(pedido) {
+// Devolve as coordenadas do pedido; se ainda não tiver, tenta localizar de novo pelo CEP/cidade guardados
+async function obterCoordenadas(pedido, tentarLocalizar = true) {
     if (pedido.lat != null && pedido.lng != null) return [pedido.lat, pedido.lng];
-    const coords = await geocodificar(pedido.endereco);
-    if (coords) {
-        await dbRun('UPDATE pedidos SET lat = ?, lng = ? WHERE id = ?', [coords[0], coords[1], pedido.id]);
-        pedido.lat = coords[0];
-        pedido.lng = coords[1];
-    }
-    return coords;
+    if (!tentarLocalizar || !pedido.cidade || !pedido.uf) return null;
+
+    const loc = await localizarEndereco({
+        cep: pedido.cep, rua: pedido.rua, numero: pedido.numero, bairro: pedido.bairro,
+        cidade: pedido.cidade, uf: pedido.uf, nomeLocal: pedido.nomeLocal
+    });
+    if (!loc) return null;
+
+    await dbRun('UPDATE pedidos SET lat = ?, lng = ?, precisao = ? WHERE id = ?', [loc.coords[0], loc.coords[1], loc.precisao, pedido.id]);
+    pedido.lat = loc.coords[0];
+    pedido.lng = loc.coords[1];
+    pedido.precisao = loc.precisao;
+    return loc.coords;
 }
 
 async function gerarCodigoUnico() {
@@ -288,20 +380,50 @@ app.get('/api/pedidos', assincrono(async (req, res) => {
 }));
 
 app.post('/api/pedidos', assincrono(async (req, res) => {
-    const { cliente, produto, quantidade, endereco, dataPrevista } = req.body || {};
-    if (!cliente || !produto || !quantidade || !endereco) {
-        return res.status(400).json({ erro: 'Preencha cliente, produto, quantidade e endereço!' });
-    }
+    const b = req.body || {};
+    const texto = (v) => String(v == null ? '' : v).trim();
 
+    const cliente = texto(b.cliente);
+    const produto = texto(b.produto);
+    const quantidade = Number(b.quantidade);
+    const end = {
+        cep: texto(b.cep).replace(/\D/g, ''),
+        rua: texto(b.rua),
+        numero: texto(b.numero),
+        bairro: texto(b.bairro),
+        cidade: texto(b.cidade),
+        uf: texto(b.uf).toUpperCase(),
+        nomeLocal: texto(b.nomeLocal)
+    };
+
+    if (!cliente || !produto || !quantidade) {
+        return res.status(400).json({ erro: 'Preencha cliente, produto e quantidade!' });
+    }
+    if (end.cep.length !== 8) return res.status(400).json({ erro: 'Informe um CEP válido (8 números)!' });
+    if (!end.rua || !end.numero) return res.status(400).json({ erro: 'Informe a rua e o número (ou S/N)!' });
+    if (!end.cidade || !UF_NOMES[end.uf]) return res.status(400).json({ erro: 'Cidade e UF não encontradas: confira o CEP!' });
+
+    const endereco = montarEndereco(end);
     const codigo = await gerarCodigoUnico();
-    const coords = await geocodificar(endereco);
+    const loc = await localizarEndereco(end);
 
     const r = await dbRun(
-        `INSERT INTO pedidos (codigo, cliente, produto, quantidade, endereco, dataPrevista, status, progresso, lat, lng)
-         VALUES (?, ?, ?, ?, ?, ?, 'Cadastrado', 0, ?, ?)`,
-        [codigo, cliente, produto, quantidade, endereco, dataPrevista, coords ? coords[0] : null, coords ? coords[1] : null]
+        `INSERT INTO pedidos (codigo, cliente, produto, quantidade, endereco, dataPrevista, status, progresso,
+                              lat, lng, cep, rua, numero, bairro, cidade, uf, nomeLocal, precisao)
+         VALUES (?, ?, ?, ?, ?, ?, 'Cadastrado', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [codigo, cliente, produto, quantidade, endereco, b.dataPrevista || null,
+         loc ? loc.coords[0] : null, loc ? loc.coords[1] : null,
+         end.cep, end.rua, end.numero, end.bairro, end.cidade, end.uf, end.nomeLocal, loc ? loc.precisao : null]
     );
-    res.json({ mensagem: 'Pedido cadastrado!', id: r.lastID, codigo, enderecoLocalizado: !!coords });
+
+    res.json({
+        mensagem: 'Pedido cadastrado!',
+        id: r.lastID,
+        codigo,
+        endereco,
+        localizado: !!loc,
+        precisao: loc ? loc.precisao : null
+    });
 }));
 
 app.post('/api/estoque/:id', assincrono(async (req, res) => {
@@ -376,14 +498,14 @@ app.get('/api/sugestoes/:id', assincrono(async (req, res) => {
     const outros = await dbAll("SELECT * FROM pedidos WHERE status = 'Separado' AND id != ? ORDER BY id LIMIT 10", [alvo.id]);
     if (outros.length === 0) return res.json([]);
 
-    const cAlvo = await obterCoordenadas(alvo);
+    const cAlvo = await obterCoordenadas(alvo, false);
     if (!cAlvo) return res.json([]);
 
     const rotaAlvo = await buscarRota([BASE_ACOTEL, cAlvo]);
     const sugestoes = [];
 
     for (const outro of outros) {
-        const cOutro = await obterCoordenadas(outro);
+        const cOutro = await obterCoordenadas(outro, false);
         if (!cOutro) continue;
 
         // O outro destino fica na rota deste pedido? Ou este destino fica na rota do outro?
@@ -426,11 +548,16 @@ app.post('/api/viagens', assincrono(async (req, res) => {
         return res.status(400).json({ erro: 'Só dá pra despachar pedidos já separados no estoque!' });
     }
 
-    // Coordenadas de cada destino (se o endereço não for achado, usa o ponto padrão)
+    // Coordenadas de cada destino. Se algum endereço não for achado no mapa, NÃO despacha (nada de chutar outro lugar).
+    const semLocal = [];
     for (const p of pedidos) {
-        const coords = (await obterCoordenadas(p)) || DESTINO_PADRAO;
-        p.lat = coords[0];
-        p.lng = coords[1];
+        const coords = await obterCoordenadas(p);
+        if (!coords) semLocal.push(p.codigo);
+    }
+    if (semLocal.length > 0) {
+        return res.status(400).json({
+            erro: `Não consegui localizar no mapa o endereço de: ${semLocal.join(', ')}. Exclua o pedido e cadastre de novo conferindo o CEP e o número.`
+        });
     }
 
     // Ordem das paradas: do mais perto ao mais longe do centro de distribuição

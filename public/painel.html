@@ -5,6 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Painel Logístico - SME</title>
     <link rel="stylesheet" href="style.css">
+    <style>
+        .form-pedido { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0 15px; }
+        .cep-status { grid-column: 1 / -1; font-size: 13px; color: #666; min-height: 18px; margin: -6px 0 10px; }
+        input[readonly] { background: #f4f4f4; color: #555; }
+        @media (max-width: 800px) { .form-pedido { grid-template-columns: 1fr; } }
+    </style>
 </head>
 <body>
     <header>
@@ -26,11 +32,21 @@
 
         <div id="areaVendas" class="card oculto" style="margin-bottom: 25px;">
             <h2>Novo Pedido (Setor de Vendas)</h2>
-            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 15px;">
+            <div class="form-pedido">
                 <input type="text" id="cliente" placeholder="Nome do Cliente / Empresa">
-                <input type="text" id="produto" placeholder="Material / Produto SME">
+                <input type="text" id="produto" placeholder="Material / Produto AÇOTEL">
                 <input type="number" id="quantidade" placeholder="Quantidade (un)">
-                <input type="text" id="endereco" placeholder="Endereço Completo (Ex: Av. Paulista, 1000, São Paulo, SP)">
+
+                <input type="text" id="cep" placeholder="CEP (ex: 29200-000)" inputmode="numeric" maxlength="9" autocomplete="off">
+                <input type="text" id="numero" placeholder="Número (ou S/N)">
+                <input type="text" id="nomeLocal" placeholder="Nome do local (opcional) ex: Escola Polivalente">
+                <div id="cepStatus" class="cep-status">Digite o CEP: a rua, o bairro e a cidade são preenchidos sozinhos.</div>
+
+                <input type="text" id="rua" placeholder="Rua / Avenida" readonly>
+                <input type="text" id="bairro" placeholder="Bairro" readonly>
+                <input type="text" id="cidade" placeholder="Cidade (vem do CEP)" readonly>
+
+                <input type="text" id="uf" placeholder="UF" readonly>
                 <input type="date" id="dataPrevista">
                 <button onclick="cadastrarPedido()">Registrar Pedido</button>
             </div>

@@ -225,7 +225,7 @@ function renderizarTabela(pedidos) {
         return `
             <tr>
                 <td><strong>${esc(p.codigo)}</strong></td>
-                <td>${esc(p.cliente)}<br><small>${esc(p.endereco)}</small></td>
+                <td>${esc(p.cliente)}<br><small>${esc(p.endereco)}</small>${rotuloLocal(p)}</td>
                 <td>${esc(p.produto)}<br><small>${esc(p.quantidade)} un.</small></td>
                 <td>${saiu ? `${esc(p.tipoVeiculo)}<br><small>${esc(p.placa)}</small>` : '-'}</td>
                 <td>${saiu ? esc(p.motorista) : '-'}</td>
@@ -285,28 +285,172 @@ function acoesDoPedido(p, setor) {
 
 // ---------- Ações dos setores ----------
 
-async function cadastrarPedido() {
-    const cliente = document.getElementById('cliente').value.trim();
-    const produto = document.getElementById('produto').value.trim();
-    const quantidade = Number(document.getElementById('quantidade').value);
-    const endereco = document.getElementById('endereco').value.trim();
-    const dataPrevista = document.getElementById('dataPrevista').value;
+// ---------- Cadastro do pedido: CEP primeiro, depois o resto do endereço ----------
 
-    if (!cliente || !produto || !quantidade || !endereco) {
-        alert('Preencha cliente, produto, quantidade e endereço!');
+let cepConsultado = '';
+
+function rotuloLocal(p) {
+    if (p.lat == null || p.lng == null) {
+        return '<br><small style="color:#dc2626; font-weight:bold;">Endereço não localizado no mapa</small>';
+    }
+    const aviso = {
+        rua: 'Ponto aproximado (rua)',
+        cep: 'Ponto aproximado (região do CEP)',
+        cidade: 'Ponto aproximado (só a cidade)'
+    }[p.precisao];
+    return aviso ? `<br><small style="color:#b45309;">${aviso}</small>` : '';
+}
+
+function formatarCepCampo(valor) {
+    const d = String(valor).replace(/\D/g, '').slice(0, 8);
+    return d.length > 5 ? `${d.slice(0, 5)}-${d.slice(5)}` : d;
+}
+
+function definirStatusCep(texto, cor) {
+    const el = document.getElementById('cepStatus');
+    if (!el) return;
+    el.textContent = texto;
+    el.style.color = cor || '#666';
+}
+
+// Preenche rua/bairro/cidade/UF. Cidade e UF sempre vêm do CEP (travados); rua e bairro só ficam
+// livres quando o CEP não traz esses dados (cidades pequenas têm um CEP só) ou se a consulta falhar.
+function preencherEndereco(dados, liberarTudo) {
+    const campos = { rua: dados.rua || '', bairro: dados.bairro || '', cidade: dados.cidade || '', uf: dados.uf || '' };
+    Object.keys(campos).forEach(id => {
+        const el = document.getElementById(id);
+        el.value = campos[id];
+        const travar = !liberarTudo && (id === 'cidade' || id === 'uf' || campos[id] !== '');
+        el.readOnly = travar;
+    });
+}
+
+function limparEndereco() {
+    preencherEndereco({}, false);
+    ['rua', 'bairro', 'cidade', 'uf'].forEach(id => { document.getElementById(id).readOnly = true; });
+}
+
+async function consultarCepNaInternet(digitos) {
+    // 1ª opção: ViaCEP. Se estiver fora do ar, tenta a BrasilAPI.
+    try {
+        const res = await fetch(`https://viacep.com.br/ws/${digitos}/json/`);
+        if (res.ok) {
+            const j = await res.json();
+            if (j.erro) return { encontrado: false };
+            return { encontrado: true, rua: j.logradouro, bairro: j.bairro, cidade: j.localidade, uf: j.uf };
+        }
+    } catch (err) {
+        console.warn('ViaCEP indisponível, tentando BrasilAPI:', err.message);
+    }
+    try {
+        const res = await fetch(`https://brasilapi.com.br/api/cep/v1/${digitos}`);
+        if (res.status === 404) return { encontrado: false };
+        if (res.ok) {
+            const j = await res.json();
+            return { encontrado: true, rua: j.street, bairro: j.neighborhood, cidade: j.city, uf: j.state };
+        }
+    } catch (err) {
+        console.warn('BrasilAPI indisponível:', err.message);
+    }
+    return null; // não deu pra consultar
+}
+
+async function buscarCep() {
+    const campo = document.getElementById('cep');
+    const digitos = campo.value.replace(/\D/g, '');
+
+    if (digitos.length !== 8) {
+        cepConsultado = '';
+        limparEndereco();
+        definirStatusCep('Digite o CEP: a rua, o bairro e a cidade são preenchidos sozinhos.');
+        return;
+    }
+    if (digitos === cepConsultado) return;
+    cepConsultado = digitos;
+
+    definirStatusCep('Buscando CEP...');
+    const resultado = await consultarCepNaInternet(digitos);
+    if (digitos !== cepConsultado) return; // a pessoa mudou o CEP enquanto consultava
+
+    if (resultado === null) {
+        cepConsultado = '';
+        preencherEndereco({}, true);
+        definirStatusCep('Não consegui consultar o CEP agora. Preencha o endereço à mão (cidade e UF inclusive).', '#b45309');
+        return;
+    }
+    if (!resultado.encontrado) {
+        limparEndereco();
+        definirStatusCep('CEP não encontrado. Confira os números.', '#dc2626');
         return;
     }
 
-    const data = await chamarApi('/api/pedidos', 'POST', { cliente, produto, quantidade, endereco, dataPrevista });
+    preencherEndereco(resultado, false);
+    const semRua = !resultado.rua;
+    definirStatusCep(
+        `CEP encontrado: ${resultado.cidade} - ${resultado.uf}.` + (semRua ? ' Esse CEP não traz a rua: digite a rua e o bairro.' : ''),
+        semRua ? '#b45309' : '#15803d'
+    );
+    document.getElementById(semRua ? 'rua' : 'numero').focus();
+}
+
+async function cadastrarPedido() {
+    const valor = (id) => document.getElementById(id).value.trim();
+    const cliente = valor('cliente');
+    const produto = valor('produto');
+    const quantidade = Number(valor('quantidade'));
+    const cep = valor('cep').replace(/\D/g, '');
+    const numero = valor('numero');
+    const nomeLocal = valor('nomeLocal');
+    const rua = valor('rua');
+    const bairro = valor('bairro');
+    const cidade = valor('cidade');
+    const uf = valor('uf').toUpperCase();
+    const dataPrevista = valor('dataPrevista');
+
+    if (!cliente || !produto || !quantidade) {
+        alert('Preencha cliente, produto e quantidade!');
+        return;
+    }
+    if (cep.length !== 8) {
+        alert('Digite o CEP com 8 números.');
+        return;
+    }
+    if (!cidade || !uf) {
+        alert('A cidade ainda não foi preenchida. Confira o CEP.');
+        return;
+    }
+    if (!rua || !numero) {
+        alert('Informe a rua e o número (ou S/N).');
+        return;
+    }
+
+    const data = await chamarApi('/api/pedidos', 'POST', {
+        cliente, produto, quantidade, dataPrevista, cep, rua, numero, bairro, cidade, uf, nomeLocal
+    });
     if (!data) return;
 
-    ['cliente', 'produto', 'quantidade', 'endereco', 'dataPrevista'].forEach(id => {
+    ['cliente', 'produto', 'quantidade', 'cep', 'numero', 'nomeLocal', 'dataPrevista'].forEach(id => {
         document.getElementById(id).value = '';
     });
+    cepConsultado = '';
+    limparEndereco();
+    definirStatusCep('Digite o CEP: a rua, o bairro e a cidade são preenchidos sozinhos.');
 
-    let aviso = `Pedido cadastrado! Código: ${data.codigo}`;
-    if (!data.enderecoLocalizado) {
-        aviso += '\n\n⚠️ Não consegui localizar esse endereço no mapa. Se possível, exclua e cadastre de novo com rua, número, cidade e estado.';
+    const rotulos = {
+        exata: 'endereço exato',
+        local: 'local encontrado pelo nome',
+        rua: 'rua (ponto aproximado)',
+        cep: 'região do CEP (ponto aproximado)',
+        cidade: 'só a cidade (ponto aproximado)'
+    };
+    let aviso = `Pedido cadastrado! Código: ${data.codigo}\n${data.endereco}`;
+    if (!data.localizado) {
+        aviso += '\n\nNão consegui localizar esse endereço no mapa. Exclua o pedido e cadastre de novo conferindo o CEP e o número.';
+    } else {
+        aviso += `\n\nLocalização no mapa: ${rotulos[data.precisao] || data.precisao}.`;
+        if (data.precisao !== 'exata' && data.precisao !== 'local') {
+            aviso += '\nO ponto é aproximado. Se o nome do local existir (ex: uma escola), preencha "Nome do local" e cadastre de novo para melhorar.';
+        }
     }
     alert(aviso);
     atualizarTudo();
@@ -524,6 +668,15 @@ document.addEventListener('DOMContentLoaded', () => {
     // Página do painel
     if (document.getElementById('tabelaPedidos')) {
         iniciarPainel();
+    }
+
+    // Formulário de pedido: máscara e busca automática do CEP
+    const campoCep = document.getElementById('cep');
+    if (campoCep) {
+        campoCep.addEventListener('input', () => {
+            campoCep.value = formatarCepCampo(campoCep.value);
+            buscarCep();
+        });
     }
 
     // Tela de login: Enter na senha entra no sistema
