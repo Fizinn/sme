@@ -291,6 +291,7 @@ let cepConsultado = '';
 
 function rotuloLocal(p) {
     if (p.lat == null || p.lng == null) {
+        if (p.precisao === 'pendente') return '<br><small style="color:#666;">Localizando no mapa...</small>';
         return '<br><small style="color:#dc2626; font-weight:bold;">Endereço não localizado no mapa</small>';
     }
     const aviso = {
@@ -330,29 +331,37 @@ function limparEndereco() {
     ['rua', 'bairro', 'cidade', 'uf'].forEach(id => { document.getElementById(id).readOnly = true; });
 }
 
+async function consultarProvedorCep(nome, url, converter) {
+    try {
+        const res = await fetch(url);
+        if (res.status === 404 || res.status === 400) return { situacao: 'naoEncontrado', nome };
+        if (!res.ok) return { situacao: 'falhou', nome, motivo: 'erro ' + res.status };
+        const dados = converter(await res.json());
+        return dados ? { situacao: 'ok', nome, dados } : { situacao: 'naoEncontrado', nome };
+    } catch (err) {
+        return { situacao: 'falhou', nome, motivo: err.message };
+    }
+}
+
+// Tenta três serviços de CEP, um depois do outro, até algum conhecer o CEP
 async function consultarCepNaInternet(digitos) {
-    // 1ª opção: ViaCEP. Se estiver fora do ar, tenta a BrasilAPI.
-    try {
-        const res = await fetch(`https://viacep.com.br/ws/${digitos}/json/`);
-        if (res.ok) {
-            const j = await res.json();
-            if (j.erro) return { encontrado: false };
-            return { encontrado: true, rua: j.logradouro, bairro: j.bairro, cidade: j.localidade, uf: j.uf };
-        }
-    } catch (err) {
-        console.warn('ViaCEP indisponível, tentando BrasilAPI:', err.message);
+    const provedores = [
+        ['ViaCEP', `https://viacep.com.br/ws/${digitos}/json/`,
+            j => (j.erro ? null : { rua: j.logradouro, bairro: j.bairro, cidade: j.localidade, uf: j.uf })],
+        ['BrasilAPI', `https://brasilapi.com.br/api/cep/v2/${digitos}`,
+            j => (j.city ? { rua: j.street, bairro: j.neighborhood, cidade: j.city, uf: j.state } : null)],
+        ['AwesomeAPI', `https://cep.awesomeapi.com.br/json/${digitos}`,
+            j => (j.city ? { rua: j.address, bairro: j.district, cidade: j.city, uf: j.state } : null)]
+    ];
+
+    const falhas = [];
+    for (const [nome, url, converter] of provedores) {
+        const r = await consultarProvedorCep(nome, url, converter);
+        if (r.situacao === 'ok') return { situacao: 'ok', fonte: nome, ...r.dados };
+        if (r.situacao === 'falhou') falhas.push(`${nome} (${r.motivo})`);
     }
-    try {
-        const res = await fetch(`https://brasilapi.com.br/api/cep/v1/${digitos}`);
-        if (res.status === 404) return { encontrado: false };
-        if (res.ok) {
-            const j = await res.json();
-            return { encontrado: true, rua: j.street, bairro: j.neighborhood, cidade: j.city, uf: j.state };
-        }
-    } catch (err) {
-        console.warn('BrasilAPI indisponível:', err.message);
-    }
-    return null; // não deu pra consultar
+    // Se TODOS falharam por conexão, não dá pra dizer que o CEP não existe
+    return { situacao: falhas.length === provedores.length ? 'semConexao' : 'naoEncontrado', falhas };
 }
 
 async function buscarCep() {
@@ -372,15 +381,16 @@ async function buscarCep() {
     const resultado = await consultarCepNaInternet(digitos);
     if (digitos !== cepConsultado) return; // a pessoa mudou o CEP enquanto consultava
 
-    if (resultado === null) {
-        cepConsultado = '';
+    if (resultado.situacao === 'semConexao') {
+        cepConsultado = ''; // deixa tentar de novo se a pessoa digitar o CEP outra vez
         preencherEndereco({}, true);
-        definirStatusCep('Não consegui consultar o CEP agora. Preencha o endereço à mão (cidade e UF inclusive).', '#b45309');
+        definirStatusCep(`Não consegui consultar o CEP agora (${resultado.falhas.join('; ')}). Preencha rua, bairro, cidade e UF à mão.`, '#b45309');
         return;
     }
-    if (!resultado.encontrado) {
-        limparEndereco();
-        definirStatusCep('CEP não encontrado. Confira os números.', '#dc2626');
+    if (resultado.situacao === 'naoEncontrado') {
+        preencherEndereco({}, true);
+        definirStatusCep('Esse CEP não está nas bases de CEP consultadas (pode ser um CEP novo). Preencha rua, bairro, cidade e UF à mão.', '#b45309');
+        document.getElementById('rua').focus();
         return;
     }
 
@@ -436,24 +446,11 @@ async function cadastrarPedido() {
     limparEndereco();
     definirStatusCep('Digite o CEP: a rua, o bairro e a cidade são preenchidos sozinhos.');
 
-    const rotulos = {
-        exata: 'endereço exato',
-        local: 'local encontrado pelo nome',
-        rua: 'rua (ponto aproximado)',
-        cep: 'região do CEP (ponto aproximado)',
-        cidade: 'só a cidade (ponto aproximado)'
-    };
-    let aviso = `Pedido cadastrado! Código: ${data.codigo}\n${data.endereco}`;
-    if (!data.localizado) {
-        aviso += '\n\nNão consegui localizar esse endereço no mapa. Exclua o pedido e cadastre de novo conferindo o CEP e o número.';
-    } else {
-        aviso += `\n\nLocalização no mapa: ${rotulos[data.precisao] || data.precisao}.`;
-        if (data.precisao !== 'exata' && data.precisao !== 'local') {
-            aviso += '\nO ponto é aproximado. Se o nome do local existir (ex: uma escola), preencha "Nome do local" e cadastre de novo para melhorar.';
-        }
-    }
-    alert(aviso);
+    alert(`Pedido cadastrado! Código: ${data.codigo}\n${data.endereco}\n\nA localização no mapa está sendo confirmada. Em alguns segundos aparece na tabela se o ponto é exato ou aproximado.`);
     atualizarTudo();
+    // Confere de novo logo em seguida, sem esperar o ciclo de 5 segundos
+    setTimeout(atualizarTudo, 4000);
+    setTimeout(atualizarTudo, 9000);
 }
 
 async function separarPedido(id) {

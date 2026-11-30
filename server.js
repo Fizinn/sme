@@ -123,6 +123,8 @@ async function iniciarBanco() {
         await garantirColuna('pedidos', coluna, 'TEXT');
     }
 
+    await dbRun("UPDATE pedidos SET precisao = 'falhou' WHERE precisao = 'pendente' AND lat IS NULL");
+
     // Pedidos "Em Rota" do modelo antigo (sem viagem) voltam pra fila para serem despachados de novo
     await dbRun("UPDATE pedidos SET status = 'Separado' WHERE status = 'Em Rota' AND viagemId IS NULL");
 
@@ -339,6 +341,15 @@ async function obterCoordenadas(pedido, tentarLocalizar = true) {
     return loc.coords;
 }
 
+// Localiza o pedido no mapa sem fazer o usuário esperar (a busca pode levar vários segundos)
+function localizarEmSegundoPlano(id, end) {
+    localizarEndereco(end)
+        .then((loc) => (loc
+            ? dbRun('UPDATE pedidos SET lat = ?, lng = ?, precisao = ? WHERE id = ?', [loc.coords[0], loc.coords[1], loc.precisao, id])
+            : dbRun("UPDATE pedidos SET precisao = 'falhou' WHERE id = ?", [id])))
+        .catch((err) => console.error(`Erro ao localizar o pedido ${id}:`, err.message));
+}
+
 async function gerarCodigoUnico() {
     for (let i = 0; i < 20; i++) {
         const codigo = 'ACO-' + Math.floor(1000 + Math.random() * 9000);
@@ -405,25 +416,18 @@ app.post('/api/pedidos', assincrono(async (req, res) => {
 
     const endereco = montarEndereco(end);
     const codigo = await gerarCodigoUnico();
-    const loc = await localizarEndereco(end);
 
+    // O pedido é salvo na hora; a localização no mapa roda em segundo plano
     const r = await dbRun(
         `INSERT INTO pedidos (codigo, cliente, produto, quantidade, endereco, dataPrevista, status, progresso,
-                              lat, lng, cep, rua, numero, bairro, cidade, uf, nomeLocal, precisao)
-         VALUES (?, ?, ?, ?, ?, ?, 'Cadastrado', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                              cep, rua, numero, bairro, cidade, uf, nomeLocal, precisao)
+         VALUES (?, ?, ?, ?, ?, ?, 'Cadastrado', 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [codigo, cliente, produto, quantidade, endereco, b.dataPrevista || null,
-         loc ? loc.coords[0] : null, loc ? loc.coords[1] : null,
-         end.cep, end.rua, end.numero, end.bairro, end.cidade, end.uf, end.nomeLocal, loc ? loc.precisao : null]
+         end.cep, end.rua, end.numero, end.bairro, end.cidade, end.uf, end.nomeLocal, 'pendente']
     );
+    localizarEmSegundoPlano(r.lastID, end);
 
-    res.json({
-        mensagem: 'Pedido cadastrado!',
-        id: r.lastID,
-        codigo,
-        endereco,
-        localizado: !!loc,
-        precisao: loc ? loc.precisao : null
-    });
+    res.json({ mensagem: 'Pedido cadastrado!', id: r.lastID, codigo, endereco, precisao: 'pendente' });
 }));
 
 app.post('/api/estoque/:id', assincrono(async (req, res) => {
